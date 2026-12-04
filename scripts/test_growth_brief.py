@@ -95,6 +95,8 @@ class GrowthBriefTests(unittest.TestCase):
             "| Receipt OK | 60 | 80 | matched receipts received | 75% |",
             "| First recorded prayer action within 30 min | 20 | 40 | "
             "distinct users with correlated opens | 50% |",
+            "action in the same action group can disqualify a user even if it predates the window.",
+            "Opens in the final 30 minutes may have incomplete follow-up at the cutoff.",
         ):
             self.assertIn(line, brief)
 

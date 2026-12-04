@@ -301,8 +301,10 @@ def render_brief(growth, funnel):
         "expiry, telemetry gaps or pending receipts at cutoff.",
         "Opens are reported by logged-in clients with compatible telemetry. Eligible client coverage is "
         "unknown, so an open rate is unavailable. Opens for sends before the window can appear unmatched.",
-        "Associations use recorded open and action history within the report window. Missing open "
-        "sessions can permit time-only matching. Associations do not establish causation.",
+        "Associations match recorded opens and actions within the report window. An earlier recorded "
+        "action in the same action group can disqualify a user even if it predates the window. "
+        "Opens in the final 30 minutes may have incomplete follow-up at the cutoff. Missing open "
+        "sessions can permit time-only matching. Treat these rates as observational.",
         "",
         "Freshness reflects the latest recorded eligible activity and cannot establish collection completeness. "
         "Review overlapping windows, cutoffs and prior releases together for differencing before sharing.",

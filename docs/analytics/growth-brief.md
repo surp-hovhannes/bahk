@@ -11,15 +11,38 @@ Choose one exclusive UTC as-of date and a common minimum cell of at least 10.
 Use an all-signups cohort with an exclusive signup cutoff at least 31 days
 before as-of. Use a bounded notification window and record the actual window in
 the handoff. For a synthetic December 4, 2026 example, the corresponding
-parameters would be:
+parameters are shown below. The shell helper sends Django startup messages and
+command diagnostics to stderr. It writes the report to stdout only after the
+command succeeds and returns a nonzero status on failure.
 
 ```sh
-python manage.py growth_cohorts --as-of 2026-12-04 --signups-before 2026-11-03 --granularity all --min-cell 10 --format json > growth.json
-python manage.py notification_funnel --as-of 2026-12-04 --since-days 30 --min-cell 10 --format json > notifications.json
+report_json() {
+    python3 - "$@" <<'PY'
+import io
+import os
+import sys
+from contextlib import redirect_stdout
+
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "bahk.settings")
+report = io.StringIO()
+with redirect_stdout(sys.stderr):
+    import django
+    from django.core.management import call_command
+
+    django.setup()
+    call_command(*sys.argv[1:], stdout=report, stderr=sys.stderr)
+
+sys.stdout.write(report.getvalue())
+PY
+}
+
+report_json growth_cohorts --as-of 2026-12-04 --signups-before 2026-11-03 --granularity all --min-cell 10 --format json > growth.json &&
+    report_json notification_funnel --as-of 2026-12-04 --since-days 30 --min-cell 10 --format json > notifications.json
 ```
 
-Keep the exports in restricted storage. Use only JSON emitted by those two
-commands. The notification producer caps candidate lifecycle rows at 200,000.
+Check that the export pair succeeded before rendering. Keep the exports in
+restricted storage. Use only JSON emitted by those two commands. The
+notification producer caps candidate lifecycle rows at 200,000.
 If that guard trips, choose a shorter window for the same as-of and retain that
 window in the brief. If either export is unavailable, report the blocker and the
 missing input. A failed export or missing report provides no evidence of zero
