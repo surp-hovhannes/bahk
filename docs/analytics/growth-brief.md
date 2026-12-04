@@ -1,7 +1,7 @@
 # Growth Gate 1 aggregate brief
 
 Owner Sahak. The brief combines existing sanitized JSON outputs for activation,
-return and notification lifecycle coverage. The formatter runs offline with
+return, notification lifecycle and permission prompt coverage. The formatter runs offline with
 Python 3.11+ and uses only the standard library.
 
 ## Prepare the two inputs
@@ -68,8 +68,16 @@ numerators with the same mature denominator and a positive difference below
 the minimum cell. The producer remains the authority for privacy protection, including contributor
 counts, complements and cross-group suppression. Supply neither raw telemetry
 nor a hand-edited export. The brief uses the all-signups cohort and overall
-notification group. It carries through released values, marks producer-hidden
-cells as suppressed and leaves missing cells and unreleased rates unavailable.
+notification group, plus prompt rows for the fixed producer triggers. It
+carries through released values, marks producer-hidden cells as suppressed
+and leaves missing cells and unreleased rates unavailable. Tap and cold-start
+counts include unmatched opens. Destination results use all recognized
+destination events overall, including events without a matched send. Prompt
+choices are distinct users with a preceding shown for the same trigger. OS
+outcomes use users with a preceding Enable selection. Unmatched prompt stages
+count users lacking the prerequisite in the window. Users can appear in
+multiple choices and triggers. The report puts these populations side by side
+without linking prompt users to sends, opens or practice.
 
 Review before sharing alongside earlier exports. Changing cutoffs, thresholds,
 windows or granularities and releasing the results together can expose hidden
@@ -95,14 +103,42 @@ UTC (exclusive end). All values below are synthetic or deliberately missing.
 
 Run the synthetic checks with `python3 -B -m unittest -v scripts.test_growth_brief`.
 
-### Evidence available at the December 4 handoff
+## G1 review evidence
 
-No current pair of sanitized exports was supplied. December metrics remain
-unavailable pending an authorized bounded read-only run of both commands above.
-The October 21 mature cohort and October 22 staff notification probe are dated
-historical evidence. The probe observed provider acceptance, receipts and a
-matched warm iPhone open and destination. Device delivery, a population open
-rate and December installed-client behavior remain unverified.
+Owner Sahak. These checks cover RN [#459](https://github.com/surp-hovhannes/bahk_react_native/issues/459)
+and [#460](https://github.com/surp-hovhannes/bahk_react_native/issues/460).
+RN references are pinned to main at `8afd0da64d6782526401135633e709628486d3b9`.
+Bahk producer and dashboard evidence comes from base main at
+`4430c10a904a81631c9e9e8f1cb54e8cf2994f82`. The
+[RN CI run](https://github.com/surp-hovhannes/bahk_react_native/actions/runs/45442819961)
+establishes Jest coverage on that source revision. Device and installed-client
+behavior requires separate evidence.
 
-See [growth cohort semantics](growth-cohorts.md) and [notification funnel
-semantics](notification-funnel.md) for the producer definitions.
+| Acceptance | Evidence to review | Limits and sanity checks |
+| --- | --- | --- |
+| #459 True UI screen views | RN [screen tracker](https://github.com/surp-hovhannes/bahk_react_native/blob/8afd0da64d6782526401135633e709628486d3b9/__tests__/services/screenViewTracker.test.ts), [restored session](https://github.com/surp-hovhannes/bahk_react_native/blob/8afd0da64d6782526401135633e709628486d3b9/__tests__/services/restoreScreenViewSession.test.ts) and [POST envelope](https://github.com/surp-hovhannes/bahk_react_native/blob/8afd0da64d6782526401135633e709628486d3b9/__tests__/api/screenView.test.ts). Bahk [middleware](../../events/tests/test_middleware.py), [screen API](../../events/tests/test_screen_view.py) and [report semantics](../../events/tests/test_event_semantics.py) cover GET noise, authenticated POST and legacy filtering. | Follow the [screen-view deployment sanity check](event-schema.md#true-ui-screen-views-and-privacy). Compare authenticated fixture GETs with one explicit screen-view POST. Verify stable v2 `client_ui` labels and privacy fields. Compare cohorts within a consistent instrumented era. October 20 is the documented merge boundary, with rollout affecting later coverage. Historical reads filter legacy views without rewriting stored events. |
+| #459 Activation and return | [Cohort tests](../../events/tests/test_growth_cohorts.py) cover meaningful actions, signup cutoff, UTC offsets, DST, mature denominators, excluded accounts and nested-window suppression. [Cohort definitions](growth-cohorts.md) distinguish elapsed activation from local-day return. | Check each denominator against the mature window and keep suppression with the count and rate. Account creation, lifecycle events, incidental screen exposure and API traffic are outside meaningful activation. A recorded view is a return signal with limited evidence of actual practice. Guest activity is outside this measurement. Apple, Google and password are sign-in methods. Parish QR, email and social source attribution remains a G4 dependency. |
+| #459 Dashboard sanity | [Dashboard docs](../ADMIN_ANALYTICS.md), [dashboard tests](../../events/tests/test_admin_dashboards.py) and [shared lifecycle exclusions](../../events/tests/test_notification_lifecycle.py). | In a controlled environment, hold the reporting window, timezone and staff exclusion constant. Check that legacy screens do not add app active users, current v2 views appear under their stable labels, and lifecycle rows do not inflate engagement. Compare date and population filters before comparing totals. Dashboard activity totals and mature cohort denominators measure different populations. This review inspected the source and tests. |
+| #460 Prompt and client route telemetry | RN [prompt events](https://github.com/surp-hovhannes/bahk_react_native/blob/8afd0da64d6782526401135633e709628486d3b9/__tests__/services/notificationPromptEvents.test.ts), [prompt retry and auth transitions](https://github.com/surp-hovhannes/bahk_react_native/blob/8afd0da64d6782526401135633e709628486d3b9/__tests__/hooks/useNotificationPrompt.test.tsx), [tap/cold start and auth restoration](https://github.com/surp-hovhannes/bahk_react_native/blob/8afd0da64d6782526401135633e709628486d3b9/__tests__/services/notificationRoutingEvents.test.ts) and [authenticated allowlisted POST](https://github.com/surp-hovhannes/bahk_react_native/blob/8afd0da64d6782526401135633e709628486d3b9/__tests__/api/notificationEvents.test.ts). Bahk [tracking tests](../../events/tests/test_notification_tracking.py) exercise switch, fixed payload and privacy fields, correlation and deduplication. | RN fixtures mock native responses. Installed iOS and Android warm taps, process-terminated cold starts, permission grant/denial, and delayed auth restoration with a consumed response are open checks. Verify one recorded open and destination per exercised entry plus no replay after later initialization. Exercise a legacy push without telemetry and verify routing remains intact. |
+| #460 Send, receipt, open, route and practice association | [Producer tests](../../events/tests/test_notification_funnel.py) cover matched receipts, wrong-user opens, excluded accounts, unknown categories, prompt prerequisites, attribution/session cutoffs and disclosure relationships. The producer-to-brief fixture and [standalone checks](../../scripts/test_growth_brief.py) exercise rendered rows and fail-closed input. | Attempts count message × token records, receipt coverage uses accepted tickets with IDs, and receipt outcomes use matched receipts. Device delivery and eligible installed-client coverage are unknown. Tap and cold start are event counts. Practice rates use distinct users with correlated opens and are observational. Prompt stages use separate populations and yield no prompt-to-practice rate. |
+
+### Dated evidence and follow-up
+
+- The October 21 mature production run and October 22 staff probe are
+  historical evidence in the G1 handoff. The probe observed provider
+  acceptance, receipts and a matched warm iPhone open and destination. It
+  cannot establish device delivery, a population rate or current native coverage.
+- A bounded read-only export pair for December 4 was saved in restricted
+  operator storage. Keep actual counts in the restricted brief. Notification
+  suppression must be carried through to the rewritten brief. Rerender the
+  saved pair offline for the PR review and review it alongside prior releases.
+- For RN follow-up, use an approved device fixture with a known build and
+  telemetry configuration. Capture the platform and OS version, app state,
+  restored auth state, route result and whether reinitialization replays the
+  response. Verify native permission outcomes separately on each platform,
+  including channel creation before the Android runtime permission request.
+  The current [registration fixture](https://github.com/surp-hovhannes/bahk_react_native/blob/8afd0da64d6782526401135633e709628486d3b9/__tests__/services/notifications-registration.test.ts)
+  defaults to mocked iOS for registration. A focused RN follow-up can cover
+  Android channel order, the requested permission and the reported OS result. Historical warm
+  iPhone evidence and mocked entry coverage leave current native cold-start
+  and Android coverage open. The rollout and release decision stays separate.

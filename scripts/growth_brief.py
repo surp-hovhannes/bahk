@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -25,6 +24,42 @@ NESTED_GROWTH_WINDOWS = (
     ("d7", "return_days_1_7"),
     ("d30", "return_days_8_30"),
 )
+# Fixed producer vocabulary. Keep in sync with events.event_schema and Expo error codes.
+DESTINATIONS = {
+    "fast": "Fast", "devotional": "Devotional", "prayer_set": "Prayer set",
+    "prayer_request": "Prayer request", "prayer_requests": "Prayer requests",
+    "learn": "Learn", "activity": "Activity", "prayer": "Prayer",
+    "url": "URL", "none": "No destination", "other": "Other destination",
+}
+DESTINATION_RESULTS = ("opened", "unresolved", "rejected")
+PROMPT_TRIGGERS = {
+    "first_prayer": "First prayer", "first_fast_join": "First fast join",
+    "settings": "Settings", "other": "Other trigger",
+}
+PROMPT_ROWS = {
+    "shown:None": ("Prompt shown", "distinct users (count)", None),
+    "selected:enable": ("Selected Enable", "users with preceding shown for this trigger", "shown:None"),
+    "selected:not_now": ("Selected Not Now", "users with preceding shown for this trigger", "shown:None"),
+    "os_result:granted": ("OS result granted", "users with preceding Enable for this trigger", "selected:enable"),
+    "os_result:denied": ("OS result denied", "users with preceding Enable for this trigger", "selected:enable"),
+    "os_result:undetermined": (
+        "OS result undetermined", "users with preceding Enable for this trigger", "selected:enable",
+    ),
+    "unmatched": ("Unmatched prompt stage", "distinct users (count)", None),
+}
+ERROR_CODES = {
+    "DeviceNotRegistered", "MessageTooBig", "MessageRateExceeded", "MismatchSenderId",
+    "InvalidCredentials", "DeveloperError", "other",
+}
+NOTIFICATION_GROUPS = {
+    "overall", "upcoming_fast", "ongoing_fast", "daily_fast", "culmination_feast",
+    "weekly_prayer_requests", "prayer_request_notifications", "fast_milestone",
+    "nudge_nonjoin", "nudge_inactive", "nudge_activity_feed", "nudge_prayer_acceptance",
+    "admin_manual", "test", "unclassified", "other_kinds",
+}
+FIRST_ACTIONS = {
+    "checklist_used", "prayer_set_viewed", "devotional_viewed", "user_joined_fast", "prayer_request_accepted",
+}
 NOTIFICATION_ROWS = {
     "attempted_tokens": ("Recorded send attempts", "message × token attempts (count)"),
     "provider_accepted": ("Provider acceptance", "attempted tokens"),
@@ -36,11 +71,24 @@ NOTIFICATION_ROWS = {
     "receipt:error": ("Receipt error", "matched receipts received"),
     "matched_opens": ("Matched reported opens", "open events (count)"),
     "unmatched_opens": ("Unmatched reported opens", "open events (count)"),
+    "open:tap": ("Reported opens via tap", "open events (count)"),
+    "open:cold_start": ("Reported opens via cold start", "open events (count)"),
     "opens_missing_session": ("Matched opens missing session", "open events (count)"),
     "associated_prayer_users": ("First recorded prayer action within 30 min", "distinct users with correlated opens"),
     "associated_fast_join_users": ("First recorded fast join within 30 min", "distinct users with correlated opens"),
 }
-NOTIFICATION_COUNTS = {"attempted_tokens", "matched_opens", "unmatched_opens", "opens_missing_session"}
+NOTIFICATION_COUNTS = {
+    "attempted_tokens", "matched_opens", "unmatched_opens", "opens_missing_session", "open:tap", "open:cold_start",
+}
+DESTINATION_ROWS = {
+    f"destination:{destination}:{result}": (f"{label} — {result}", "all recognized destination events overall")
+    for destination, label in DESTINATIONS.items()
+    for result in DESTINATION_RESULTS
+}
+PROMPT_KEYS = {f"{trigger}:{row}" for trigger in PROMPT_TRIGGERS for row in PROMPT_ROWS}
+NOTIFICATION_KEYS = NOTIFICATION_ROWS.keys() | DESTINATION_ROWS.keys() | {
+    f"{prefix}:{error}" for prefix in ("send_error", "receipt_error") for error in ERROR_CODES
+}
 GROWTH_FIELDS = {
     "as_of", "signups_before", "activation_data_through", "data_freshness", "min_cell",
     "granularity", "cohort_timezone", "exclusions_sequential", "caveats", "cohorts",
@@ -138,9 +186,9 @@ def validate_cell(cell, minimum, *, growth=False, immature=False, count_only=Fal
     )
 
 
-def cell_map(value):
+def cell_map(value, allowed):
     require(
-        isinstance(value, dict) and all(re.fullmatch(r"[a-z0-9_]+(?::[a-zA-Z0-9_]+)*", key) for key in value),
+        isinstance(value, dict) and value.keys() <= allowed,
         "Unexpected aggregate map",
     )
     return value
@@ -179,8 +227,7 @@ def validate_growth(report, end, minimum):
     require(cohort["cohort"] == "all_signups", "Expected the all-signups cohort")
     count(cohort["population"], minimum, growth=True)
     validate_cell(cohort["timezone_fallback"], minimum, growth=True)
-    metrics = cell_map(cohort["metrics"])
-    require(metrics.keys() <= GROWTH_ROWS.keys(), "Unexpected growth metric")
+    metrics = cell_map(cohort["metrics"], GROWTH_ROWS.keys())
     for cell in metrics.values():
         validate_cell(cell, minimum, growth=True, immature=True)
         numerator, mature, immature = cell["numerator"], cell["mature_denominator"], cell["immature"]
@@ -216,7 +263,7 @@ def validate_growth(report, end, minimum):
                 not 0 < second_count - first_count < minimum,
                 "Unsafe released nested-window difference",
             )
-    for cell in cell_map(cohort["first_action_within_7d"]).values():
+    for cell in cell_map(cohort["first_action_within_7d"], FIRST_ACTIONS).values():
         validate_cell(cell, minimum, growth=True, immature=True)
     return cutoff, cohort
 
@@ -227,8 +274,8 @@ def validate_funnel_group(group, minimum):
     def bind(metric, value):
         require(aliases.setdefault(metric, value) == value, "Inconsistent notification denominator or suppression")
 
-    for name, cell in cell_map(group).items():
-        count_only = name in NOTIFICATION_COUNTS or name in {"open:tap", "open:cold_start"}
+    for name, cell in cell_map(group, NOTIFICATION_KEYS).items():
+        count_only = name in NOTIFICATION_COUNTS
         validate_cell(cell, minimum, count_only=count_only)
         if count_only:
             bind(name, cell["count"])
@@ -251,18 +298,49 @@ def validate_funnel_group(group, minimum):
             raise ValueError("Unexpected notification metric")
         bind(denominator, cell["mature_denominator"])
 
+    # The producer links both open partitions and missing-session coverage.
+    open_counts = {
+        aliases[name] == "suppressed" for name in
+        ("matched_opens", "unmatched_opens", "open:tap", "open:cold_start", "opens_missing_session")
+        if name in aliases
+    }
+    require(len(open_counts) <= 1, "Inconsistent open coverage suppression")
+    if {"matched_opens", "opens_missing_session"} <= aliases.keys():
+        matched, missing = aliases["matched_opens"], aliases["opens_missing_session"]
+        if type(matched) is int:
+            require(matched - missing == 0 or matched - missing >= minimum, "Unsafe matched-open session complement")
+
+
+def validate_prompts(prompts, minimum):
+    cell_map(prompts, PROMPT_KEYS)
+    for trigger in PROMPT_TRIGGERS:
+        aliases = {}
+        for row, (_, _, parent) in PROMPT_ROWS.items():
+            key = f"{trigger}:{row}"
+            if key not in prompts:
+                continue
+            cell = prompts[key]
+            validate_cell(cell, minimum, count_only=parent is None)
+            value = cell["count"] if parent is None else cell["numerator"]
+            require(aliases.setdefault(row, value) == value, "Inconsistent prompt denominator or suppression")
+            if parent is not None:
+                denominator = cell["mature_denominator"]
+                require(
+                    aliases.setdefault(parent, denominator) == denominator,
+                    "Inconsistent prompt denominator or suppression",
+                )
+
 
 def validate_funnel(report, end, minimum):
     start = timestamp(report["since"], midnight=True)
     require(1 <= (end - start).days <= 400, "Notification window must span 1–400 days")
     require(report["open_eligible_denominator"] == "not derivable", "Unexpected open eligibility contract")
     require(report["denominators"] == FUNNEL_DENOMINATORS, "Unexpected notification denominator contract")
-    groups = cell_map(report["groups"])
+    groups = cell_map(report["groups"], NOTIFICATION_GROUPS)
     require("overall" in groups, "Expected the overall notification group")
     for group in groups.values():
         validate_funnel_group(group, minimum)
-    for name, cell in cell_map(report["permission_prompts"]).items():
-        validate_cell(cell, minimum, count_only=name.endswith((":shown:None", ":unmatched")))
+    validate_prompts(report["permission_prompts"], minimum)
     return start, groups["overall"]
 
 
@@ -345,14 +423,43 @@ def render_brief(growth, funnel):
         "handoff to the platform push service. Receipt coverage can be incomplete due to ledger limits, "
         "expiry, telemetry gaps or pending receipts at cutoff.",
         "Opens are reported by logged-in clients with compatible telemetry. Eligible client coverage is "
-        "unknown, so an open rate is unavailable. Opens for sends before the window can appear unmatched.",
+        "unknown, so an open rate is unavailable. Tap and cold start include matched and unmatched opens. "
+        "Opens for sends before the window can appear unmatched.",
         "Associations match recorded opens and actions within the report window. An earlier recorded "
         "action in the same action group can disqualify a user even if it predates the window. "
         "Opens in the final 30 minutes may have incomplete follow-up at the cutoff. Missing open "
         "sessions can permit time-only matching. Treat these rates as observational.",
         "",
-        "Review overlapping windows, cutoffs and prior releases together for differencing before sharing.",
+        "### Destination results",
+        "",
+        "Destination results count recognized route events, including events without a matched send. "
+        "The denominator spans all recognized destination families and results overall. Opened records "
+        "the reported routing result, without establishing completed practice.",
+        "",
+        "| Destination and result | Events | Denominator | Denominator unit | Rate |",
+        "| --- | ---: | ---: | --- | ---: |",
     ])
+    for name, (label, unit) in DESTINATION_ROWS.items():
+        n, d, rate = display_cell(overall.get(name))
+        lines.append(f"| {label} | {n} | {d} | {unit} | {rate} |")
+    lines.extend([
+        "",
+        "### Permission prompts",
+        "",
+        "Counts are distinct users within each trigger and stage. A user can appear in multiple choices or "
+        "triggers. Unmatched users reported a recognized selection or OS result without its required "
+        "preceding stage recorded in the window. OS results describe the permission response recorded by "
+        "the client. Prompt counts use separate denominators and cannot establish a link to later practice.",
+        "",
+        "| Trigger | Stage | Users | Denominator | Denominator or count unit | Rate |",
+        "| --- | --- | ---: | ---: | --- | ---: |",
+    ])
+    for trigger, trigger_label in PROMPT_TRIGGERS.items():
+        for row, (label, unit, parent) in PROMPT_ROWS.items():
+            cell = funnel["permission_prompts"].get(f"{trigger}:{row}")
+            n, d, rate = display_cell(cell, count_only=parent is None)
+            lines.append(f"| {trigger_label} | {label} | {n} | {d} | {unit} | {rate} |")
+    lines.extend(["", "Review overlapping windows, cutoffs and prior releases together for differencing before sharing."])
     return "\n".join(lines) + "\n"
 
 

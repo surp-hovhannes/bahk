@@ -216,6 +216,96 @@ class GrowthBriefTests(unittest.TestCase):
         ):
             self.assertIn(line, brief)
 
+    def test_prompt_open_and_destination_rows_preserve_producer_releases(self):
+        growth, funnel = reports()
+        functions = producer_functions()
+        release = functions["_release"]
+        graph = functions["_DisclosureGraph"](10)
+
+        def protected(n, d, name, parent):
+            cell = release(n, d, 10)
+            graph.node(name, n)
+            graph.node(parent, d)
+            graph.subset(parent, name, (name, "complement"))
+            graph.bind(cell, "numerator", name)
+            graph.bind(cell, "mature_denominator", parent)
+            return cell
+
+        prompts = funnel["permission_prompts"]
+        for trigger, granted in (("settings", 10), ("first_prayer", 19)):
+            shown, enabled = (trigger, "shown"), (trigger, "enable")
+            graph.node(shown, 40)
+            prompts[f"{trigger}:shown:None"] = {"count": 40}
+            graph.bind(prompts[f"{trigger}:shown:None"], "count", shown)
+            prompts[f"{trigger}:selected:enable"] = protected(20, 40, enabled, shown)
+            prompts[f"{trigger}:os_result:granted"] = protected(granted, 20, (trigger, "granted"), enabled)
+            prompts[f"{trigger}:unmatched"] = {"count": 10}
+        overall = funnel["groups"]["overall"]
+        overall.update({
+            "attempted_tokens": {"count": 60},
+            "provider_accepted": protected(40, 60, "accepted", "attempts"),
+            "accepted_tickets": protected(40, 60, "tickets", "attempts"),
+            "receipts_received": protected(20, 40, "receipts", "tickets"),
+            "receipt:ok": protected(10, 20, "ok", "receipts"),
+            "matched_opens": {"count": 20},
+            "unmatched_opens": {"count": 20},
+            "open:tap": {"count": 20},
+            "open:cold_start": {"count": 20},
+            "destination:prayer_set:opened": protected(20, 40, "opened", "destinations"),
+            "destination:fast:rejected": protected(20, 40, "rejected", "destinations"),
+            "destination:none:opened": protected(0, 40, "none", "destinations"),
+            "associated_prayer_users": protected(10, 20, "prayer", "correlated users"),
+        })
+        graph.finish()
+        brief = render_brief(growth, funnel)
+        for row in (
+            "| Provider acceptance | 40 | 60 | attempted tokens | 66.67% |",
+            "| Receipt OK | 10 | 20 | matched receipts received | 50% |",
+            "| Reported opens via tap | 20 | — | open events (count) | — |",
+            "| Reported opens via cold start | 20 | — | open events (count) | — |",
+            "| Prayer set — opened | 20 | 40 | all recognized destination events overall | 50% |",
+            "| No destination — opened | 0 | 40 | all recognized destination events overall | Unavailable |",
+            "| Fast — unresolved | Unavailable | Unavailable | all recognized destination events overall |",
+            "| First recorded prayer action within 30 min | 10 | 20 | distinct users with correlated opens | 50% |",
+            "| Settings | Prompt shown | 40 | — | distinct users (count) | — |",
+            "| Settings | Selected Enable | 20 | 40 | users with preceding shown for this trigger | 50% |",
+            "| Settings | OS result granted | 10 | 20 | users with preceding Enable for this trigger | 50% |",
+            "| Settings | Unmatched prompt stage | 10 | — | distinct users (count) | — |",
+            "| First prayer | Prompt shown | Suppressed | — | distinct users (count) | — |",
+            "| First prayer | OS result granted | Suppressed | Suppressed |",
+            "| First fast join | Prompt shown | 0 | — | distinct users (count) | — |",
+            "| First fast join | OS result granted | Unavailable | Unavailable |",
+        ):
+            self.assertIn(row, brief)
+
+    def test_rejects_arbitrary_aggregate_labels_and_inconsistent_linked_cells(self):
+        for section, key, cell, message in (
+            ("prompts", "settings:os_result:private", ratio(10, 20), "Unexpected aggregate map"),
+            ("overall", "destination:private:opened", ratio(10, 20), "Unexpected aggregate map"),
+            ("overall", "send_error:private", ratio(10, 20), "Unexpected aggregate map"),
+            ("overall", "open:private", {"count": 10}, "Unexpected aggregate map"),
+            ("overall", "open:cold_start", {"count": "suppressed"}, "Inconsistent open coverage suppression"),
+            ("overall", "destination:fast:rejected", ratio(10, 20), "Inconsistent notification denominator"),
+            ("prompts", "first_fast_join:selected:enable", ratio(10, 20), "Inconsistent prompt denominator"),
+            ("prompts", "first_fast_join:selected:enable", ratio("suppressed", "suppressed"),
+             "Inconsistent prompt denominator"),
+        ):
+            with self.subTest(key=key, cell=cell):
+                growth, funnel = reports()
+                rows = funnel["permission_prompts"] if section == "prompts" else funnel["groups"]["overall"]
+                rows[key] = cell
+                with self.assertRaisesRegex(ValueError, message):
+                    render_brief(growth, funnel)
+
+    def test_rejects_visible_small_matched_open_session_complement(self):
+        growth, funnel = reports()
+        funnel["groups"]["overall"].update({
+            "matched_opens": {"count": 20},
+            "opens_missing_session": {"count": 19},
+        })
+        with self.assertRaisesRegex(ValueError, "Unsafe matched-open session complement"):
+            render_brief(growth, funnel)
+
     def test_rejects_incompatible_boundaries_and_thresholds(self):
         for index, key, value in (
             (0, "granularity", "week"),
@@ -306,6 +396,13 @@ class GrowthBriefTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertEqual(result.stdout, "")
             self.assertEqual(result.stderr, "growth brief: Unsafe released complement\n")
+            del funnel["groups"]["overall"]["associated_prayer_users"]
+            funnel["permission_prompts"]["first_fast_join:selected:enable"] = ratio("suppressed", "suppressed")
+            funnel_path.write_text(json.dumps(funnel), encoding="utf-8")
+            result = subprocess.run(command, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(result.stderr, "growth brief: Inconsistent prompt denominator or suppression\n")
             funnel_path.write_text('{"private-row": "secret", "private-row": 123}', encoding="utf-8")
             result = subprocess.run(command, capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 2)

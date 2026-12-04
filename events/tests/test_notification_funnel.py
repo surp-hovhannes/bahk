@@ -21,6 +21,7 @@ from events.models import Event, EventType
 from events.notification_funnel import _protect_output, _release, build_report
 from hub.models import Fast, FastParticipation, Profile
 from prayers.models import PrayerSet
+from scripts.growth_brief import render_brief
 from tests.fixtures.test_data import TestDataFactory
 
 
@@ -132,6 +133,63 @@ class NotificationFunnelTests(TestCase):
         cells = self.report()['permission_prompts']
         self.assertEqual(cells['settings:os_result:granted']['percent'], 50)
         self.assertEqual(cells['settings:selected:enable']['mature_denominator'], 40)
+
+    def test_growth_brief_with_both_producers(self):
+        prayer_type, _ = EventType.objects.get_or_create(
+            code=EventType.PRAYER_SET_VIEWED, defaults={'name': 'Prayer', 'requires_target': True})
+        prayer_set = PrayerSet.objects.create(title='Brief fixture', church=TestDataFactory.create_church())
+        target_type = ContentType.objects.get_for_model(PrayerSet)
+        before = self.at - timedelta(days=40)
+        for i in range(40):
+            user = get_user_model().objects.create_user(username=f'brief-{i}', date_joined=before)
+            nid = f'synthetic-{i}'
+            after = self.at + timedelta(minutes=1)
+            self.event(EventType.NOTIFICATION_SEND, user, notif_id=nid, ticket_id=nid,
+                       kind='daily_fast', outcome='provider_accepted')
+            if i < 20:
+                self.event(EventType.NOTIFICATION_RECEIPT, at=after, notif_id=nid, ticket_id=nid,
+                           receipt_status='ok' if i < 10 else 'error')
+            self.event(EventType.NOTIFICATION_OPENED, user, at=after,
+                       notif_id=nid if i < 20 else f'synthetic-{i - 20}',
+                       entry='tap' if i < 20 else 'cold_start', session_id='same')
+            self.event(EventType.NOTIFICATION_DESTINATION, user, at=after,
+                       notif_id=nid, destination='prayer_set', result='opened' if i < 20 else 'rejected')
+            if i < 10:
+                Event.objects.create(event_type=prayer_type, user=user, title='Prayer set viewed',
+                                     content_type=target_type, object_id=prayer_set.pk, timestamp=after,
+                                     data={'session_id': 'same'})
+            prompt_user = self.person(f'brief-prompt-{i}')
+            self.event(EventType.NOTIFICATION_PROMPT, prompt_user, trigger='settings', stage='shown')
+            if i < 20:
+                self.event(EventType.NOTIFICATION_PROMPT, prompt_user, at=after,
+                           trigger='settings', stage='selected', choice='enable')
+                self.event(EventType.NOTIFICATION_PROMPT, prompt_user, at=after + timedelta(minutes=1),
+                           trigger='settings', stage='os_result', choice='granted' if i < 10 else 'denied')
+            else:
+                self.event(EventType.NOTIFICATION_PROMPT, prompt_user, trigger='first_prayer',
+                           stage='os_result', choice='undetermined')
+        # Below-threshold route outcomes hide linked destination cells. A staff
+        # open and an unknown entry cannot be counted under either known entry.
+        self.event(EventType.NOTIFICATION_DESTINATION, user, destination='prayer_set', result='unresolved')
+        self.event(EventType.NOTIFICATION_OPENED, user, notif_id='unknown', entry='legacy')
+        staff = get_user_model().objects.create_user(username='brief-staff', date_joined=before, is_staff=True)
+        self.event(EventType.NOTIFICATION_OPENED, staff, entry='tap')
+        released = self.report()
+        as_of = date(2026, 3, 12)
+        growth = cohort_report(as_of, granularity='all', signups_before=as_of - timedelta(days=31))
+        brief = render_brief(growth, released)
+        for row in (
+            'Eligible accounts: 40.',
+            '| Receipt coverage | 20 | 40 | accepted tickets with ticket ID | 50% |',
+            '| Reported opens via cold start | Suppressed |',
+            '| Prayer set — opened | Suppressed | Suppressed |',
+            '| First recorded prayer action within 30 min | 10 | 20 | distinct users with correlated opens | 50% |',
+            '| Settings | Selected Enable | 20 | 40 | users with preceding shown for this trigger | 50% |',
+            '| Settings | OS result granted | 10 | 20 | users with preceding Enable for this trigger | 50% |',
+            '| First prayer | Unmatched prompt stage | 20 | — | distinct users (count) | — |',
+        ):
+            self.assertIn(row, brief)
+        self.assertNotIn('synthetic-', brief)
 
     def test_wrong_ticket_and_window_edges(self):
         for i in range(20):
