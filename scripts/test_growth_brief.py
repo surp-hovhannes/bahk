@@ -61,10 +61,10 @@ class GrowthBriefTests(unittest.TestCase):
     def test_formats_released_suppressed_zero_and_missing_cells(self):
         brief = render_brief(*reports())
         for line in (
-            "| Meaningful activation within 24h | 480 | 1,200 | 40% |",
-            "| Exact local-day D1 return | Suppressed | 1,200 | Unavailable |",
-            "| Exact local-day D7 return | Suppressed | 1,200 | Unavailable |",
-            "| Exact local-day D30 return | Unavailable | Unavailable | Unavailable |",
+            "| Meaningful activation within 24h | 480 | 1,200 | 0 | 40% |",
+            "| Exact local-day D1 return | Suppressed | 1,200 | 0 | Unavailable |",
+            "| Exact local-day D7 return | Suppressed | 1,200 | 0 | Unavailable |",
+            "| Exact local-day D30 return | Unavailable | Unavailable | Unavailable | Unavailable |",
             "| Provider acceptance | Suppressed | Suppressed | attempted tokens | Unavailable |",
             "| Matched reported opens | 0 | — | open events (count) | — |",
             "| Unmatched reported opens | Unavailable | — | open events (count) | — |",
@@ -76,6 +76,24 @@ class GrowthBriefTests(unittest.TestCase):
             self.assertIn(line, brief)
         self.assertNotIn("<10", brief)
         self.assertNotIn("0%", brief.replace("40%", ""))
+
+    def test_accepts_partial_local_day_30_at_the_31_day_cutoff(self):
+        growth, funnel = reports()
+        metrics = growth["cohorts"][0]["metrics"]
+        metrics["d30"] = ratio(236, 1180, 20, [17.82, 22.38], immature=20)
+        metrics["return_days_8_30"] = ratio(354, 1180, 30, [27.45, 32.68], immature=20)
+        brief = render_brief(growth, funnel)
+        self.assertIn("| Exact local-day D30 return | 236 | 1,180 | 20 | 20% |", brief)
+        self.assertIn("| Meaningful activation within 24h | 480 | 1,200 | 0 | 40% |", brief)
+        self.assertIn("| Matched reported opens | 0 | — | open events (count) | — |", brief)
+
+    def test_keeps_small_immature_groups_suppressed(self):
+        growth, funnel = reports()
+        growth["cohorts"][0]["metrics"]["d30"] = ratio("suppressed", "suppressed", immature="suppressed")
+        self.assertIn(
+            "| Exact local-day D30 return | Suppressed | Suppressed | Suppressed | Unavailable |",
+            render_brief(growth, funnel),
+        )
 
     def test_renders_notification_rates_against_their_own_denominators(self):
         growth, funnel = reports()
@@ -128,6 +146,8 @@ class GrowthBriefTests(unittest.TestCase):
             ratio("suppressed", 1200, interval=[38, 42], immature=0),
             ratio(480, 1100, immature=0),
             ratio(480, 1200, immature=10),
+            ratio(480, 1199, immature="suppressed"),
+            ratio("suppressed", "<10", immature=1195),
             ratio(480, 1200, immature=0, user_ids=[123]),
         ):
             with self.subTest(cell=bad_cell):

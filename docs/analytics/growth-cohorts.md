@@ -19,12 +19,12 @@ The optional cutoff includes only users with `date_joined` strictly before UTC
 midnight at the start of that date, in addition to the as-of bound. It must be
 at or before as-of. The header records `signups_before` as ISO UTC midnight, or
 null by default. Results then describe **only older signups**. Maturity is still
-evaluated at as-of: this 31-day cutoff makes every metric fully mature
-(`immature = 0`), removing small-immature suppression; all other small-cell,
-complementary, nested-window and first-action distribution rules still apply.
-Stepping this mature cutoff day by day yields single-day signup cohorts that are
-fully mature, so these outputs must not be published together without review;
-k=10 does not protect against differencing across runs.
+evaluated at as-of. A change in local UTC offset between signup and as-of can
+leave some 30-day return windows open at the 31-day UTC cutoff. Use each
+metric's reported mature denominator. The usual suppression rules apply,
+including for small immature counts. Comparing successive signup cutoffs can
+isolate single-day signup cohorts, so review these outputs together before
+publishing. A minimum cell of 10 does not protect against differencing across runs.
 
 Comparing different `--signups-before` cutoffs, granularities or as-of dates for the same data can narrow
 small cells through **differencing**. Operators must not publish week-level and

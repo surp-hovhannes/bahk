@@ -169,12 +169,16 @@ def validate_growth(report, end, minimum):
     require(metrics.keys() <= GROWTH_ROWS.keys(), "Unexpected growth metric")
     for cell in metrics.values():
         validate_cell(cell, minimum, growth=True, immature=True)
-        require(cell["immature"] in (0, "suppressed"), "Mature cohort has immature signups")
-        d = cell["mature_denominator"]
-        if type(d) is int:
+        mature, immature = cell["mature_denominator"], cell["immature"]
+        if type(mature) is int:
             require(
-                cell["immature"] == 0 and d == cohort["population"],
-                "Mature denominator disagrees with the cohort population",
+                type(immature) is int and mature + immature == cohort["population"],
+                "Maturity counts disagree with the cohort population or suppression",
+            )
+        else:
+            require(
+                type(cell["numerator"]) is not int and immature == "suppressed",
+                "Hidden mature denominator has inconsistent suppression",
             )
     for cell in cell_map(cohort["first_action_within_7d"]).values():
         validate_cell(cell, minimum, growth=True, immature=True)
@@ -267,14 +271,17 @@ def render_brief(growth, funnel):
         f"Eligible accounts: {display_count(cohort['population'])}.",
         f"Activation data cutoff: {(end - timedelta(days=1)).date()} 00:00 UTC (24h ingestion lag). "
         f"Latest recorded non-lifecycle analytics hour: {freshness(growth['data_freshness'], end)}.",
-        "Activation uses elapsed time. Returns use closed local calendar days and meaningful actions.",
+        "Activation uses elapsed time. Returns use closed local calendar days and meaningful actions. "
+        "A 31-day UTC signup gap can still leave some D30 windows open.",
         "",
-        "| Metric | Accounts | Mature eligible accounts | Rate |",
-        "| --- | ---: | ---: | ---: |",
+        "| Metric | Accounts | Mature eligible accounts | Immature accounts excluded | Rate |",
+        "| --- | ---: | ---: | ---: | ---: |",
     ]
     for name, label in GROWTH_ROWS.items():
-        n, d, rate = display_cell(cohort["metrics"].get(name))
-        lines.append(f"| {label} | {n} | {d} | {rate} |")
+        cell = cohort["metrics"].get(name)
+        n, d, rate = display_cell(cell)
+        immature = display_count(cell["immature"]) if cell is not None else "Unavailable"
+        lines.append(f"| {label} | {n} | {d} | {immature} | {rate} |")
     lines.extend([
         "",
         "Acquisition source is unavailable for parish QR, email and social. "

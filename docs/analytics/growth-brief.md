@@ -9,7 +9,10 @@ Python 3.11+ and uses only the standard library.
 Use the existing authorized read-only reporting route in the project runtime.
 Choose one exclusive UTC as-of date and a common minimum cell of at least 10.
 Use an all-signups cohort with an exclusive signup cutoff at least 31 days
-before as-of. Use a bounded notification window and record the actual window in
+before as-of. A local UTC offset change can leave a 30-day return window open
+at the 31-day cutoff. The brief shows the producer's mature denominator and
+excluded immature count for each metric, with suppression preserved.
+Use a bounded notification window and record the actual window in
 the handoff. For a synthetic December 4, 2026 example, the corresponding
 parameters are shown below. The shell helper sends Django startup messages and
 command diagnostics to stderr. It writes the report to stdout only after the
