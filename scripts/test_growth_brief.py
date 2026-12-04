@@ -1,0 +1,162 @@
+"""Synthetic tests for the standalone G1 brief."""
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from scripts.growth_brief import render_brief
+
+
+def ratio(n, d, percent=None, interval=None, **extra):
+    return {"numerator": n, "mature_denominator": d, "percent": percent, "wilson_95": interval, **extra}
+
+
+def reports():
+    end = "2026-12-04T00:00:00+00:00"
+    growth = {
+        "as_of": end, "signups_before": "2026-11-03T00:00:00+00:00",
+        "activation_data_through": "2026-12-03T00:00:00+00:00",
+        "data_freshness": "2026-12-03T20:00:00+00:00",
+        "min_cell": 10, "granularity": "all", "cohort_timezone": "UTC", "caveats": [],
+        "exclusions_sequential": {
+            "staff": "<10", "superuser": "<10", "configured_ids": "<10", "configured_email_domains": "<10",
+        },
+        "cohorts": [{
+            "cohort": "all_signups", "population": 1200, "timezone_fallback": ratio("<10", 1200),
+            "first_action_within_7d": {"checklist_used": ratio("suppressed", "suppressed", immature=0)},
+            "metrics": {
+                "activation_24h": ratio(480, 1200, 40, [37.26, 42.8], immature=0),
+                "d1": ratio("suppressed", 1200, immature=0),
+                "d7": ratio("<10", 1200, immature=0),
+            },
+        }],
+    }
+    funnel = {
+        "as_of": end, "since": "2026-11-04T00:00:00+00:00", "min_cell": 10, "data_freshness": None,
+        "open_eligible_denominator": "not derivable", "caveats": [],
+        "denominators": {
+            "sends": "attempted tokens", "receipts_received": "accepted tickets with ticket_id",
+            "receipt_outcomes": "matched receipts received", "destinations": "destination events in the group",
+            "attribution": "distinct users with correlated opens",
+            "prompt_selected": "users with preceding shown for this trigger",
+            "prompt_os_result": "users with preceding selected enable for this trigger",
+        },
+        "groups": {"overall": {
+            "attempted_tokens": {"count": "suppressed"},
+            "provider_accepted": ratio("suppressed", "suppressed"),
+            "matched_opens": {"count": 0},
+            "open:tap": {"count": 0},
+            "destination:prayer_set:opened": ratio("suppressed", "suppressed"),
+            "associated_prayer_users": ratio(0, 0),
+        }},
+        "permission_prompts": {"first_fast_join:shown:None": {"count": 0}},
+    }
+    return growth, funnel
+
+
+class GrowthBriefTests(unittest.TestCase):
+    def test_formats_released_suppressed_zero_and_missing_cells(self):
+        brief = render_brief(*reports())
+        for line in (
+            "| Meaningful activation within 24h | 480 | 1,200 | 40% |",
+            "| Exact local-day D1 return | Suppressed | 1,200 | Unavailable |",
+            "| Exact local-day D7 return | Suppressed | 1,200 | Unavailable |",
+            "| Exact local-day D30 return | Unavailable | Unavailable | Unavailable |",
+            "| Provider acceptance | Suppressed | Suppressed | attempted tokens | Unavailable |",
+            "| Matched reported opens | 0 | — | open events (count) | — |",
+            "| Unmatched reported opens | Unavailable | — | open events (count) | — |",
+            "| First recorded prayer action within 30 min | 0 | 0 | "
+            "distinct users with correlated opens | Unavailable |",
+            "Latest recorded eligible lifecycle hour: Unavailable",
+            "Latest recorded non-lifecycle analytics hour: 2026-12-03 20:00 UTC.",
+        ):
+            self.assertIn(line, brief)
+        self.assertNotIn("<10", brief)
+        self.assertNotIn("0%", brief.replace("40%", ""))
+
+    def test_renders_notification_rates_against_their_own_denominators(self):
+        growth, funnel = reports()
+        funnel["data_freshness"] = "2026-12-03T18:00:00+00:00"
+        funnel["groups"]["overall"] = {
+            "attempted_tokens": {"count": 200},
+            "provider_accepted": ratio(150, 200, 75, [68, 81]),
+            "accepted_tickets": ratio(120, 200, 60, [53, 67]),
+            "receipts_received": ratio(80, 120, 66.67, [58, 75]),
+            "receipt:ok": ratio(60, 80, 75, [64, 84]),
+            "associated_prayer_users": ratio(20, 40, 50, [35, 65]),
+        }
+        brief = render_brief(growth, funnel)
+        for line in (
+            "| Provider acceptance | 150 | 200 | attempted tokens | 75% |",
+            "| Receipt coverage | 80 | 120 | accepted tickets with ticket ID | 66.67% |",
+            "| Receipt OK | 60 | 80 | matched receipts received | 75% |",
+            "| First recorded prayer action within 30 min | 20 | 40 | "
+            "distinct users with correlated opens | 50% |",
+        ):
+            self.assertIn(line, brief)
+
+    def test_rejects_incompatible_boundaries_and_thresholds(self):
+        for index, key, value in (
+            (0, "granularity", "week"),
+            (0, "signups_before", None),
+            (0, "signups_before", "2026-11-04T00:00:00+00:00"),
+            (0, "activation_data_through", "2026-12-02T00:00:00+00:00"),
+            (0, "data_freshness", "2026-12-03T20:14:00+00:00"),
+            (1, "as_of", "2026-12-05T00:00:00+00:00"),
+            (1, "since", "2026-12-04T00:00:00+00:00"),
+            (1, "since", "2025-10-29T00:00:00+00:00"),
+            (1, "data_freshness", "2026-11-03T23:00:00+00:00"),
+            (1, "min_cell", 20),
+            (0, "min_cell", 9),
+        ):
+            with self.subTest(key=key, value=value):
+                pair = reports()
+                pair[index][key] = value
+                with self.assertRaises(ValueError):
+                    render_brief(*pair)
+
+    def test_rejects_unsafe_cells_and_payloads(self):
+        for bad_cell in (
+            ratio(5, 1200, immature=0),
+            ratio(1195, 1200, 99.58, [98, 100], immature=0),
+            ratio("suppressed", 1200, 40, [38, 42], immature=0),
+            ratio("suppressed", 1200, interval=[38, 42], immature=0),
+            ratio(480, 1100, immature=0),
+            ratio(480, 1200, immature=10),
+            ratio(480, 1200, immature=0, user_ids=[123]),
+        ):
+            with self.subTest(cell=bad_cell):
+                growth, funnel = reports()
+                growth["cohorts"][0]["metrics"]["activation_24h"] = bad_cell
+                with self.assertRaises(ValueError):
+                    render_brief(growth, funnel)
+
+    def test_rejects_released_alias_of_suppressed_notification_count(self):
+        growth, funnel = reports()
+        funnel["groups"]["overall"]["provider_accepted"] = ratio(60, 100, 60, [50, 69])
+        with self.assertRaisesRegex(ValueError, "Inconsistent notification denominator or suppression"):
+            render_brief(growth, funnel)
+
+    def test_cli_writes_complete_output_or_a_generic_error(self):
+        script = Path(__file__).with_name("growth_brief.py")
+        with tempfile.TemporaryDirectory() as directory:
+            growth_path = Path(directory) / "growth.json"
+            funnel_path = Path(directory) / "funnel.json"
+            growth, funnel = reports()
+            growth_path.write_text(json.dumps(growth), encoding="utf-8")
+            funnel_path.write_text(json.dumps(funnel), encoding="utf-8")
+            command = [sys.executable, str(script), str(growth_path), str(funnel_path)]
+            result = subprocess.run(command, capture_output=True, text=True, check=True)
+            self.assertEqual(result.stdout, render_brief(growth, funnel))
+            funnel_path.write_text('{"private-row": "secret", "private-row": 123}', encoding="utf-8")
+            result = subprocess.run(command, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(result.stderr, "growth brief: Duplicate JSON field\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

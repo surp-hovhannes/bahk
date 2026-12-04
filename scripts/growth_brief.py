@@ -1,0 +1,339 @@
+"""Format two sanitized Growth Gate 1 reports without a Django runtime."""
+
+import argparse
+import json
+import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+GROWTH_ROWS = {
+    "activation_24h": "Meaningful activation within 24h",
+    "activation_72h": "Meaningful activation within 72h",
+    "activation_7d": "Meaningful activation within 7 days",
+    "d1": "Exact local-day D1 return",
+    "d7": "Exact local-day D7 return",
+    "d30": "Exact local-day D30 return",
+    "return_days_1_7": "Any return on local days 1–7",
+    "return_days_8_30": "Any return on local days 8–30",
+}
+NOTIFICATION_ROWS = {
+    "attempted_tokens": ("Recorded send attempts", "message × token attempts (count)"),
+    "provider_accepted": ("Provider acceptance", "attempted tokens"),
+    "provider_rejected": ("Provider rejection", "attempted tokens"),
+    "send_error": ("Send error", "attempted tokens"),
+    "accepted_tickets": ("Accepted tickets with ID", "attempted tokens"),
+    "receipts_received": ("Receipt coverage", "accepted tickets with ticket ID"),
+    "receipt:ok": ("Receipt OK", "matched receipts received"),
+    "receipt:error": ("Receipt error", "matched receipts received"),
+    "matched_opens": ("Matched reported opens", "open events (count)"),
+    "unmatched_opens": ("Unmatched reported opens", "open events (count)"),
+    "opens_missing_session": ("Matched opens missing session", "open events (count)"),
+    "associated_prayer_users": ("First recorded prayer action within 30 min", "distinct users with correlated opens"),
+    "associated_fast_join_users": ("First recorded fast join within 30 min", "distinct users with correlated opens"),
+}
+NOTIFICATION_COUNTS = {"attempted_tokens", "matched_opens", "unmatched_opens", "opens_missing_session"}
+GROWTH_FIELDS = {
+    "as_of", "signups_before", "activation_data_through", "data_freshness", "min_cell",
+    "granularity", "cohort_timezone", "exclusions_sequential", "caveats", "cohorts",
+}
+FUNNEL_FIELDS = {
+    "as_of", "since", "min_cell", "data_freshness", "open_eligible_denominator",
+    "denominators", "caveats", "groups", "permission_prompts",
+}
+RATE_FIELDS = {"numerator", "mature_denominator", "percent", "wilson_95"}
+FUNNEL_DENOMINATORS = {
+    "sends": "attempted tokens", "receipts_received": "accepted tickets with ticket_id",
+    "receipt_outcomes": "matched receipts received", "destinations": "destination events in the group",
+    "attribution": "distinct users with correlated opens",
+    "prompt_selected": "users with preceding shown for this trigger",
+    "prompt_os_result": "users with preceding selected enable for this trigger",
+}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def object_with_fields(value, fields):
+    require(isinstance(value, dict) and value.keys() == fields, "Unexpected report or cell fields")
+
+
+def timestamp(value, *, midnight=False):
+    require(isinstance(value, str), "Expected a UTC timestamp")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError("Expected a UTC timestamp") from None
+    require(
+        parsed.utcoffset() == timedelta(0) and parsed.minute == parsed.second == parsed.microsecond == 0
+        and (not midnight or parsed.hour == 0),
+        "Expected UTC midnight for a boundary or an hour-aligned UTC freshness timestamp",
+    )
+    return parsed
+
+
+def freshness(value, end, start=None):
+    if value is None:
+        return "Unavailable (no recorded freshness)"
+    latest = timestamp(value)
+    require(latest < end and (start is None or latest >= start), "Freshness falls outside the report window")
+    return latest.strftime("%Y-%m-%d %H:00 UTC")
+
+
+def count(value, minimum, *, zero=False, growth=False):
+    if type(value) is int:
+        require(value >= minimum or (zero and value == 0), "Count falls below the disclosure threshold")
+    else:
+        hidden = {"suppressed", f"<{minimum}"} if growth else {"suppressed"}
+        require(isinstance(value, str) and value in hidden, "Unexpected count or suppression marker")
+
+
+def finite_percent(value):
+    return type(value) in (int, float) and 0 <= value <= 100
+
+
+def validate_cell(cell, minimum, *, growth=False, immature=False, count_only=False):
+    if count_only:
+        object_with_fields(cell, {"count"})
+        count(cell["count"], minimum, zero=True)
+        return
+
+    object_with_fields(cell, RATE_FIELDS | ({"immature"} if immature else set()))
+    n, d = cell["numerator"], cell["mature_denominator"]
+    count(n, minimum, zero=not growth, growth=growth)
+    count(d, minimum, zero=not growth, growth=growth)
+    if immature:
+        count(cell["immature"], minimum, zero=True, growth=True)
+
+    percent, interval = cell["percent"], cell["wilson_95"]
+    visible = type(n) is int and type(d) is int
+    require(not visible or n <= d, "Numerator exceeds denominator")
+    if not growth:
+        require((type(n) is int) == (type(d) is int), "Notification ratio has partial suppression")
+    if percent is None:
+        require(interval is None, "An unavailable rate must not expose an interval")
+        return
+    require(
+        visible and min(n, d - n) >= minimum
+        and (not immature or type(cell["immature"]) is int)
+        and finite_percent(percent) and percent == round(100 * (n / d), 2)
+        and isinstance(interval, list) and len(interval) == 2
+        and all(finite_percent(bound) for bound in interval) and interval[0] <= percent <= interval[1],
+        "Unsafe or inconsistent released rate",
+    )
+
+
+def cell_map(value):
+    require(
+        isinstance(value, dict) and all(re.fullmatch(r"[a-z0-9_]+(?::[a-zA-Z0-9_]+)*", key) for key in value),
+        "Unexpected aggregate map",
+    )
+    return value
+
+
+def validate_metadata(report):
+    require(
+        isinstance(report["caveats"], list) and all(isinstance(item, str) for item in report["caveats"]),
+        "Expected report caveats",
+    )
+    minimum = report["min_cell"]
+    require(type(minimum) is int and minimum >= 10, "Minimum cell must be an integer of at least 10")
+    return minimum
+
+
+def validate_growth(report, end, minimum):
+    require(
+        report["granularity"] == "all" and report["cohort_timezone"] == "UTC",
+        "Expected the all-signups UTC cohort",
+    )
+    cutoff = timestamp(report["signups_before"], midnight=True)
+    require(end - cutoff >= timedelta(days=31), "Signup cutoff must be at least 31 days before as-of")
+    require(
+        end - timestamp(report["activation_data_through"], midnight=True) == timedelta(days=1),
+        "Expected the 24-hour activation ingestion lag",
+    )
+    exclusions = report["exclusions_sequential"]
+    object_with_fields(exclusions, {"staff", "superuser", "configured_ids", "configured_email_domains"})
+    for value in exclusions.values():
+        count(value, minimum, growth=True)
+
+    cohorts = report["cohorts"]
+    require(isinstance(cohorts, list) and len(cohorts) == 1, "Expected exactly one all-signups cohort")
+    cohort = cohorts[0]
+    object_with_fields(cohort, {"cohort", "population", "timezone_fallback", "metrics", "first_action_within_7d"})
+    require(cohort["cohort"] == "all_signups", "Expected the all-signups cohort")
+    count(cohort["population"], minimum, growth=True)
+    validate_cell(cohort["timezone_fallback"], minimum, growth=True)
+    metrics = cell_map(cohort["metrics"])
+    require(metrics.keys() <= GROWTH_ROWS.keys(), "Unexpected growth metric")
+    for cell in metrics.values():
+        validate_cell(cell, minimum, growth=True, immature=True)
+        require(cell["immature"] in (0, "suppressed"), "Mature cohort has immature signups")
+        d = cell["mature_denominator"]
+        if type(d) is int:
+            require(
+                cell["immature"] == 0 and d == cohort["population"],
+                "Mature denominator disagrees with the cohort population",
+            )
+    for cell in cell_map(cohort["first_action_within_7d"]).values():
+        validate_cell(cell, minimum, growth=True, immature=True)
+    return cutoff, cohort
+
+
+def validate_funnel_group(group, minimum):
+    aliases = {}
+
+    def bind(metric, value):
+        require(aliases.setdefault(metric, value) == value, "Inconsistent notification denominator or suppression")
+
+    for name, cell in cell_map(group).items():
+        count_only = name in NOTIFICATION_COUNTS or name in {"open:tap", "open:cold_start"}
+        validate_cell(cell, minimum, count_only=count_only)
+        if count_only:
+            bind(name, cell["count"])
+            continue
+
+        bind(name, cell["numerator"])
+        if name in {"provider_accepted", "provider_rejected", "send_error", "accepted_tickets"}:
+            denominator = "attempted_tokens"
+        elif name == "receipts_received":
+            denominator = "accepted_tickets"
+        elif name in {"receipt:ok", "receipt:error"} or name.startswith("receipt_error:"):
+            denominator = "receipts_received"
+        elif name.startswith("send_error:"):
+            denominator = "attempted_tokens"
+        elif name.startswith("destination:"):
+            denominator = "destination_events"
+        elif name in {"associated_prayer_users", "associated_fast_join_users"}:
+            denominator = "open_users"
+        else:
+            raise ValueError("Unexpected notification metric")
+        bind(denominator, cell["mature_denominator"])
+
+
+def validate_funnel(report, end, minimum):
+    start = timestamp(report["since"], midnight=True)
+    require(1 <= (end - start).days <= 400, "Notification window must span 1–400 days")
+    require(report["open_eligible_denominator"] == "not derivable", "Unexpected open eligibility contract")
+    require(report["denominators"] == FUNNEL_DENOMINATORS, "Unexpected notification denominator contract")
+    groups = cell_map(report["groups"])
+    require("overall" in groups, "Expected the overall notification group")
+    for group in groups.values():
+        validate_funnel_group(group, minimum)
+    for name, cell in cell_map(report["permission_prompts"]).items():
+        validate_cell(cell, minimum, count_only=name.endswith((":shown:None", ":unmatched")))
+    return start, groups["overall"]
+
+
+def display_count(value):
+    return f"{value:,}" if type(value) is int else "Suppressed"
+
+
+def display_cell(cell, *, count_only=False):
+    if cell is None:
+        return ("Unavailable", "—", "—") if count_only else ("Unavailable",) * 3
+    if "count" in cell:
+        return display_count(cell["count"]), "—", "—"
+    percent = cell["percent"]
+    return (
+        display_count(cell["numerator"]),
+        display_count(cell["mature_denominator"]),
+        f"{percent:g}%" if percent is not None else "Unavailable",
+    )
+
+
+def render_brief(growth, funnel):
+    object_with_fields(growth, GROWTH_FIELDS)
+    object_with_fields(funnel, FUNNEL_FIELDS)
+    minimum = validate_metadata(growth)
+    require(minimum == validate_metadata(funnel), "Reports must share the same minimum cell")
+    end = timestamp(growth["as_of"], midnight=True)
+    require(end == timestamp(funnel["as_of"], midnight=True), "Reports must share the same as-of")
+    cutoff, cohort = validate_growth(growth, end, minimum)
+    start, overall = validate_funnel(funnel, end, minimum)
+
+    lines = [
+        f"# Growth Gate 1 aggregate brief — {end.date()}",
+        "",
+        f"Common cutoff {end.date()} 00:00 UTC (exclusive). Minimum cell {minimum:,}.",
+        "Both reports exclude staff, superusers and configured accounts/domains. Suppressed means withheld "
+        "by the producer. Unavailable means the field or rate was not released. A shown 0 is an explicit "
+        "report value. A dash marks a field that does not apply.",
+        "",
+        "## Activation and return",
+        "",
+        f"All eligible accounts signed up before {cutoff.date()} 00:00 UTC (exclusive). "
+        f"Eligible accounts: {display_count(cohort['population'])}.",
+        f"Activation data cutoff: {(end - timedelta(days=1)).date()} 00:00 UTC (24h ingestion lag). "
+        f"Latest recorded non-lifecycle analytics hour: {freshness(growth['data_freshness'], end)}.",
+        "Activation uses elapsed time. Returns use closed local calendar days and meaningful actions.",
+        "",
+        "| Metric | Accounts | Mature eligible accounts | Rate |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    for name, label in GROWTH_ROWS.items():
+        n, d, rate = display_cell(cohort["metrics"].get(name))
+        lines.append(f"| {label} | {n} | {d} | {rate} |")
+    lines.extend([
+        "",
+        "Acquisition source is unavailable for parish QR, email and social. "
+        "Apple, Google and password describe sign-in methods. Source attribution is a future G4 dependency. "
+        "Coverage begins with eligible accounts and excludes guest activity.",
+        "",
+        "## Notifications",
+        "",
+        f"Overall recorded lifecycle events from {start.date()} 00:00 UTC (inclusive) to "
+        f"{end.date()} 00:00 UTC (exclusive).",
+        f"Latest recorded eligible lifecycle hour: {freshness(funnel['data_freshness'], end, start)}.",
+        "These events use their own observation window and eligible population.",
+        "",
+        "| Metric | Count | Denominator | Denominator or count unit | Rate |",
+        "| --- | ---: | ---: | --- | ---: |",
+    ])
+    for name, (label, unit) in NOTIFICATION_ROWS.items():
+        n, d, rate = display_cell(overall.get(name), count_only=name in NOTIFICATION_COUNTS)
+        lines.append(f"| {label} | {n} | {d} | {unit} | {rate} |")
+    lines.extend([
+        "",
+        "Device delivery is unknown. Provider acceptance records provider response. Receipt OK records "
+        "handoff to the platform push service. Receipt coverage can be incomplete due to ledger limits, "
+        "expiry, telemetry gaps or pending receipts at cutoff.",
+        "Opens are reported by logged-in clients with compatible telemetry. Eligible client coverage is "
+        "unknown, so an open rate is unavailable. Opens for sends before the window can appear unmatched.",
+        "Associations use recorded open and action history within the report window. Missing open "
+        "sessions can permit time-only matching. Associations do not establish causation.",
+        "",
+        "Freshness reflects the latest recorded eligible activity and cannot establish collection completeness. "
+        "Review overlapping windows, cutoffs and prior releases together for differencing before sharing.",
+    ])
+    return "\n".join(lines) + "\n"
+
+
+def unique_object(pairs):
+    value = dict(pairs)
+    require(len(value) == len(pairs), "Duplicate JSON field")
+    return value
+
+
+def read_report(path):
+    with path.open(encoding="utf-8") as stream:
+        return json.load(stream, object_pairs_hook=unique_object)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("growth_cohorts_json", type=Path)
+    parser.add_argument("notification_funnel_json", type=Path)
+    args = parser.parse_args()
+    try:
+        brief = render_brief(read_report(args.growth_cohorts_json), read_report(args.notification_funnel_json))
+    except (OSError, UnicodeError, json.JSONDecodeError, RecursionError):
+        parser.exit(2, "growth brief: could not read two aggregate JSON reports\n")
+    except ValueError as exc:
+        parser.exit(2, f"growth brief: {exc}\n")
+    print(brief, end="")
+
+
+if __name__ == "__main__":
+    main()
