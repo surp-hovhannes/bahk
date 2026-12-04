@@ -109,6 +109,11 @@ def validate_cell(cell, minimum, *, growth=False, immature=False, count_only=Fal
     percent, interval = cell["percent"], cell["wilson_95"]
     visible = type(n) is int and type(d) is int
     require(not visible or n <= d, "Numerator exceeds denominator")
+    if visible:
+        # The notification disclosure graph can restore structural zeros, including
+        # a zero complement. Growth's _metric suppresses even a zero complement.
+        complement = d - n
+        require(complement >= minimum or (not growth and complement == 0), "Unsafe released complement")
     if not growth:
         require((type(n) is int) == (type(d) is int), "Notification ratio has partial suppression")
     if percent is None:
@@ -169,15 +174,23 @@ def validate_growth(report, end, minimum):
     require(metrics.keys() <= GROWTH_ROWS.keys(), "Unexpected growth metric")
     for cell in metrics.values():
         validate_cell(cell, minimum, growth=True, immature=True)
-        mature, immature = cell["mature_denominator"], cell["immature"]
+        numerator, mature, immature = cell["numerator"], cell["mature_denominator"], cell["immature"]
+        small = f"<{minimum}"
         if type(mature) is int:
             require(
                 type(immature) is int and mature + immature == cohort["population"],
                 "Maturity counts disagree with the cohort population or suppression",
             )
+        elif mature == small:
+            # A below-threshold mature population hides its immature complement,
+            # unless the immature count was itself small and nonzero first.
+            require(
+                numerator == small and immature in {small, "suppressed"},
+                "Hidden mature denominator has inconsistent suppression",
+            )
         else:
             require(
-                type(cell["numerator"]) is not int and immature == "suppressed",
+                numerator in {small, "suppressed"} and immature == small,
                 "Hidden mature denominator has inconsistent suppression",
             )
     for cell in cell_map(cohort["first_action_within_7d"]).values():

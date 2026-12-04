@@ -1,6 +1,8 @@
 """Synthetic tests for the standalone G1 brief."""
 
+import ast
 import json
+import math
 import subprocess
 import sys
 import tempfile
@@ -8,6 +10,22 @@ import unittest
 from pathlib import Path
 
 from scripts.growth_brief import render_brief
+
+
+def load_producer_definitions(module, names, namespace):
+    """Run the pure producer definitions without importing Django or opening a database."""
+    path = Path(__file__).resolve().parents[1] / "events" / f"{module}.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    definitions = [node for node in tree.body if getattr(node, "name", None) in names]
+    if {node.name for node in definitions} != names:
+        raise AssertionError(f"Missing producer definitions in {path.name}")
+    exec(compile(ast.Module(body=definitions, type_ignores=[]), str(path), "exec"), namespace)
+    return namespace
+
+
+def producer_functions():
+    functions = load_producer_definitions("growth_cohorts", {"_cell", "_metric"}, {"math": math})
+    return load_producer_definitions("notification_funnel", {"_release", "_DisclosureGraph"}, functions)
 
 
 def ratio(n, d, percent=None, interval=None, **extra):
@@ -87,13 +105,55 @@ class GrowthBriefTests(unittest.TestCase):
         self.assertIn("| Meaningful activation within 24h | 480 | 1,200 | 0 | 40% |", brief)
         self.assertIn("| Matched reported opens | 0 | — | open events (count) | — |", brief)
 
-    def test_keeps_small_immature_groups_suppressed(self):
-        growth, funnel = reports()
-        growth["cohorts"][0]["metrics"]["d30"] = ratio("suppressed", "suppressed", immature="suppressed")
-        self.assertIn(
-            "| Exact local-day D30 return | Suppressed | Suppressed | Suppressed | Unavailable |",
-            render_brief(growth, funnel),
-        )
+    def test_growth_producer_maturity_shapes_at_the_threshold(self):
+        metric = producer_functions()["_metric"]
+        for n, d, immature, expected in (
+            (9, 1191, 9, "Suppressed | Suppressed | Suppressed | Unavailable"),
+            (10, 1191, 9, "Suppressed | Suppressed | Suppressed | Unavailable"),
+            (10, 1190, 10, "10 | 1,190 | 10 | 0.84%"),
+            (0, 1200, 0, "Suppressed | 1,200 | 0 | Unavailable"),
+            (9, 9, 1191, "Suppressed | Suppressed | Suppressed | Unavailable"),
+            (9, 9, 9, "Suppressed | Suppressed | Suppressed | Unavailable"),
+            (0, 0, 0, "Suppressed | Suppressed | Suppressed | Unavailable"),
+            (10, 10, 0, "Suppressed | 10 | 0 | Unavailable"),
+            (10, 19, 0, "Suppressed | 19 | 0 | Unavailable"),
+            (10, 20, 0, "10 | 20 | 0 | 50%"),
+        ):
+            with self.subTest(n=n, d=d, immature=immature):
+                growth, funnel = reports()
+                cohort = growth["cohorts"][0]
+                cohort["population"] = metric(d, d + immature, None, 10)["mature_denominator"]
+                cohort["timezone_fallback"] = metric(0, d + immature, None, 10)
+                cohort["metrics"] = {"d30": metric(n, d, immature, 10)}
+                self.assertIn(f"| Exact local-day D30 return | {expected} |", render_brief(growth, funnel))
+
+    def test_notification_producer_pair_suppression_and_structural_zeros(self):
+        functions = producer_functions()
+        for n, d, expected in (
+            (0, 0, "0 | 0"),
+            (0, 10, "0 | 10"),
+            (10, 10, "10 | 10"),
+            (9, 19, "Suppressed | Suppressed"),
+            (10, 19, "Suppressed | Suppressed"),
+            (10, 20, "10 | 20"),
+        ):
+            with self.subTest(n=n, d=d):
+                growth, funnel = reports()
+                cell = functions["_release"](n, d, 10)
+                graph = functions["_DisclosureGraph"](10)
+                numerator = graph.node("associated users", n)
+                denominator = graph.node("open users", d)
+                graph.subset(denominator, numerator, "complement")
+                graph.bind(cell, "numerator", numerator)
+                graph.bind(cell, "mature_denominator", denominator)
+                graph.finish()
+                funnel["groups"]["overall"]["associated_prayer_users"] = cell
+                rate = "50%" if (n, d) == (10, 20) else "Unavailable"
+                self.assertIn(
+                    f"| First recorded prayer action within 30 min | {expected} | "
+                    f"distinct users with correlated opens | {rate} |",
+                    render_brief(growth, funnel),
+                )
 
     def test_renders_notification_rates_against_their_own_denominators(self):
         growth, funnel = reports()
@@ -142,11 +202,15 @@ class GrowthBriefTests(unittest.TestCase):
         for bad_cell in (
             ratio(5, 1200, immature=0),
             ratio(1195, 1200, 99.58, [98, 100], immature=0),
+            ratio(1195, 1200, immature=0),
+            ratio(1200, 1200, immature=0),
             ratio("suppressed", 1200, 40, [38, 42], immature=0),
             ratio("suppressed", 1200, interval=[38, 42], immature=0),
             ratio(480, 1100, immature=0),
             ratio(480, 1200, immature=10),
             ratio(480, 1199, immature="suppressed"),
+            ratio(480, "suppressed", immature="<10"),
+            ratio("suppressed", "suppressed", immature="suppressed"),
             ratio("suppressed", "<10", immature=1195),
             ratio(480, 1200, immature=0, user_ids=[123]),
         ):
@@ -154,6 +218,23 @@ class GrowthBriefTests(unittest.TestCase):
                 growth, funnel = reports()
                 growth["cohorts"][0]["metrics"]["activation_24h"] = bad_cell
                 with self.assertRaises(ValueError):
+                    render_brief(growth, funnel)
+
+    def test_checks_complements_in_other_validated_summaries(self):
+        for summary in ("timezone", "first action", "destination", "permission"):
+            with self.subTest(summary=summary):
+                growth, funnel = reports()
+                cohort = growth["cohorts"][0]
+                unsafe = ratio(19, 20)
+                if summary == "timezone":
+                    cohort["timezone_fallback"] = unsafe
+                elif summary == "first action":
+                    cohort["first_action_within_7d"]["checklist_used"] = dict(unsafe, immature=0)
+                elif summary == "destination":
+                    funnel["groups"]["overall"]["destination:prayer_set:opened"] = unsafe
+                else:
+                    funnel["permission_prompts"]["first_fast_join:selected:enable"] = unsafe
+                with self.assertRaisesRegex(ValueError, "Unsafe released complement"):
                     render_brief(growth, funnel)
 
     def test_rejects_released_alias_of_suppressed_notification_count(self):
@@ -173,6 +254,12 @@ class GrowthBriefTests(unittest.TestCase):
             command = [sys.executable, str(script), str(growth_path), str(funnel_path)]
             result = subprocess.run(command, capture_output=True, text=True, check=True)
             self.assertEqual(result.stdout, render_brief(growth, funnel))
+            funnel["groups"]["overall"]["associated_prayer_users"] = ratio(19, 20)
+            funnel_path.write_text(json.dumps(funnel), encoding="utf-8")
+            result = subprocess.run(command, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(result.stderr, "growth brief: Unsafe released complement\n")
             funnel_path.write_text('{"private-row": "secret", "private-row": 123}', encoding="utf-8")
             result = subprocess.run(command, capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 2)
