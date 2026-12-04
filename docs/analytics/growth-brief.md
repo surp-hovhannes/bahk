@@ -62,8 +62,10 @@ python3 scripts/growth_brief.py growth.json notifications.json > growth-brief.md
 ```
 
 Check the exit status before sharing the output. The formatter checks the report
-shape, dates, maturity, minimum cell and consistency of released cells. The
-producer remains the authority for privacy protection, including contributor
+shape, dates, maturity, minimum cell and consistency of released cells.
+For the producer's nested activation and return windows, it rejects released
+numerators with the same mature denominator and a positive difference below
+the minimum cell. The producer remains the authority for privacy protection, including contributor
 counts, complements and cross-group suppression. Supply neither raw telemetry
 nor a hand-edited export. The brief uses the all-signups cohort and overall
 notification group. It carries through released values, marks producer-hidden
@@ -72,8 +74,11 @@ cells as suppressed and leaves missing cells and unreleased rates unavailable.
 Review before sharing alongside earlier exports. Changing cutoffs, thresholds,
 windows or granularities and releasing the results together can expose hidden
 counts through differencing. Staff probes are separate operational evidence
-and staff exclusion is expected. Latest recorded hours describe observed
-activity. Collection coverage and installed-client rollout need separate evidence.
+and staff exclusion is expected. The cohort freshness hour comes from the global
+non-lifecycle analytics stream before as-of and can include excluded accounts.
+It gives no evidence of cohort eligibility. The notification freshness hour
+comes from eligible lifecycle activity within its own window. Collection
+completeness and installed-client rollout need separate evidence.
 
 ### Synthetic output excerpt for December 4, 2026
 

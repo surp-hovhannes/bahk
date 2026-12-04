@@ -16,6 +16,15 @@ GROWTH_ROWS = {
     "return_days_1_7": "Any return on local days 1–7",
     "return_days_8_30": "Any return on local days 8–30",
 }
+# Mirrors events.growth_cohorts.NESTED without importing the Django producer.
+NESTED_GROWTH_WINDOWS = (
+    ("activation_24h", "activation_72h"),
+    ("activation_24h", "activation_7d"),
+    ("activation_72h", "activation_7d"),
+    ("d1", "return_days_1_7"),
+    ("d7", "return_days_1_7"),
+    ("d30", "return_days_8_30"),
+)
 NOTIFICATION_ROWS = {
     "attempted_tokens": ("Recorded send attempts", "message × token attempts (count)"),
     "provider_accepted": ("Provider acceptance", "attempted tokens"),
@@ -193,6 +202,20 @@ def validate_growth(report, end, minimum):
                 numerator in {small, "suppressed"} and immature == small,
                 "Hidden mature denominator has inconsistent suppression",
             )
+    for smaller, larger in NESTED_GROWTH_WINDOWS:
+        if smaller not in metrics or larger not in metrics:
+            continue
+        first, second = metrics[smaller], metrics[larger]
+        first_count, second_count = first["numerator"], second["numerator"]
+        if (
+            type(first_count) is int and type(second_count) is int
+            and first["mature_denominator"] == second["mature_denominator"]
+        ):
+            # Maturity validation above requires a visible denominator for each visible numerator.
+            require(
+                not 0 < second_count - first_count < minimum,
+                "Unsafe released nested-window difference",
+            )
     for cell in cell_map(cohort["first_action_within_7d"]).values():
         validate_cell(cell, minimum, growth=True, immature=True)
     return cutoff, cohort
@@ -283,7 +306,8 @@ def render_brief(growth, funnel):
         f"All eligible accounts signed up before {cutoff.date()} 00:00 UTC (exclusive). "
         f"Eligible accounts: {display_count(cohort['population'])}.",
         f"Activation data cutoff: {(end - timedelta(days=1)).date()} 00:00 UTC (24h ingestion lag). "
-        f"Latest recorded non-lifecycle analytics hour: {freshness(growth['data_freshness'], end)}.",
+        f"Latest global non-lifecycle analytics hour: {freshness(growth['data_freshness'], end)}.",
+        "This hour can include excluded accounts and does not establish cohort eligibility or data completeness.",
         "Activation uses elapsed time. Returns use closed local calendar days and meaningful actions. "
         "A 31-day UTC signup gap can still leave some D30 windows open.",
         "",
@@ -306,7 +330,8 @@ def render_brief(growth, funnel):
         f"Overall recorded lifecycle events from {start.date()} 00:00 UTC (inclusive) to "
         f"{end.date()} 00:00 UTC (exclusive).",
         f"Latest recorded eligible lifecycle hour: {freshness(funnel['data_freshness'], end, start)}.",
-        "These events use their own observation window and eligible population.",
+        "This hour reflects eligible lifecycle activity within the notification window and does not establish "
+        "collection completeness.",
         "",
         "| Metric | Count | Denominator | Denominator or count unit | Rate |",
         "| --- | ---: | ---: | --- | ---: |",
@@ -326,7 +351,6 @@ def render_brief(growth, funnel):
         "Opens in the final 30 minutes may have incomplete follow-up at the cutoff. Missing open "
         "sessions can permit time-only matching. Treat these rates as observational.",
         "",
-        "Freshness reflects the latest recorded eligible activity and cannot establish collection completeness. "
         "Review overlapping windows, cutoffs and prior releases together for differencing before sharing.",
     ])
     return "\n".join(lines) + "\n"

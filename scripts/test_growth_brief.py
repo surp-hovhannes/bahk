@@ -16,15 +16,25 @@ def load_producer_definitions(module, names, namespace):
     """Run the pure producer definitions without importing Django or opening a database."""
     path = Path(__file__).resolve().parents[1] / "events" / f"{module}.py"
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    definitions = [node for node in tree.body if getattr(node, "name", None) in names]
-    if {node.name for node in definitions} != names:
+    definitions = {}
+    for node in tree.body:
+        name = getattr(node, "name", None)
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+        if name in names:
+            definitions[name] = node
+    if definitions.keys() != names:
         raise AssertionError(f"Missing producer definitions in {path.name}")
-    exec(compile(ast.Module(body=definitions, type_ignores=[]), str(path), "exec"), namespace)
+    exec(compile(ast.Module(body=list(definitions.values()), type_ignores=[]), str(path), "exec"), namespace)
     return namespace
 
 
 def producer_functions():
-    functions = load_producer_definitions("growth_cohorts", {"_cell", "_metric"}, {"math": math})
+    functions = load_producer_definitions(
+        "growth_cohorts",
+        {"ACTIVATION", "RETENTION", "NESTED", "_cell", "_metric", "_suppress_numerator", "_suppress_nested"},
+        {"math": math},
+    )
     return load_producer_definitions("notification_funnel", {"_release", "_DisclosureGraph"}, functions)
 
 
@@ -89,7 +99,8 @@ class GrowthBriefTests(unittest.TestCase):
             "| First recorded prayer action within 30 min | 0 | 0 | "
             "distinct users with correlated opens | Unavailable |",
             "Latest recorded eligible lifecycle hour: Unavailable",
-            "Latest recorded non-lifecycle analytics hour: 2026-12-03 20:00 UTC.",
+            "Latest global non-lifecycle analytics hour: 2026-12-03 20:00 UTC.",
+            "This hour can include excluded accounts and does not establish cohort eligibility or data completeness.",
         ):
             self.assertIn(line, brief)
         self.assertNotIn("<10", brief)
@@ -127,6 +138,29 @@ class GrowthBriefTests(unittest.TestCase):
                 cohort["metrics"] = {"d30": metric(n, d, immature, 10)}
                 self.assertIn(f"| Exact local-day D30 return | {expected} |", render_brief(growth, funnel))
 
+    def test_nested_windows_follow_producer_suppression(self):
+        functions = producer_functions()
+        metric = functions["_metric"]
+        for smaller, larger in functions["NESTED"]:
+            for difference, larger_denominator in ((0, 1200), (1, 1200), (9, 1200), (10, 1200), (1, 1190)):
+                with self.subTest(pair=(smaller, larger), difference=difference, denominator=larger_denominator):
+                    growth, funnel = reports()
+                    # Supply every producer metric so its full pairwise pass runs.
+                    metrics = {
+                        name: metric(0, 1200, 0, 10)
+                        for name in functions["ACTIVATION"] | functions["RETENTION"]
+                    }
+                    metrics[smaller] = metric(100, 1200, 0, 10)
+                    metrics[larger] = metric(100 + difference, larger_denominator, 1200 - larger_denominator, 10)
+                    growth["cohorts"][0]["metrics"] = metrics
+                    if larger_denominator == 1200 and 0 < difference < 10:
+                        with self.assertRaisesRegex(ValueError, "Unsafe released nested-window difference"):
+                            render_brief(growth, funnel)
+                    functions["_suppress_nested"](metrics, 10)
+                    render_brief(growth, funnel)
+                    del metrics[smaller]
+                    render_brief(growth, funnel)
+
     def test_notification_producer_pair_suppression_and_structural_zeros(self):
         functions = producer_functions()
         for n, d, expected in (
@@ -157,6 +191,7 @@ class GrowthBriefTests(unittest.TestCase):
 
     def test_renders_notification_rates_against_their_own_denominators(self):
         growth, funnel = reports()
+        growth["data_freshness"] = "2026-11-01T20:00:00+00:00"
         funnel["data_freshness"] = "2026-12-03T18:00:00+00:00"
         funnel["groups"]["overall"] = {
             "attempted_tokens": {"count": 200},
@@ -168,6 +203,9 @@ class GrowthBriefTests(unittest.TestCase):
         }
         brief = render_brief(growth, funnel)
         for line in (
+            "Latest global non-lifecycle analytics hour: 2026-11-01 20:00 UTC.",
+            "Latest recorded eligible lifecycle hour: 2026-12-03 18:00 UTC.",
+            "This hour reflects eligible lifecycle activity within the notification window",
             "| Provider acceptance | 150 | 200 | attempted tokens | 75% |",
             "| Receipt coverage | 80 | 120 | accepted tickets with ticket ID | 66.67% |",
             "| Receipt OK | 60 | 80 | matched receipts received | 75% |",
@@ -254,6 +292,14 @@ class GrowthBriefTests(unittest.TestCase):
             command = [sys.executable, str(script), str(growth_path), str(funnel_path)]
             result = subprocess.run(command, capture_output=True, text=True, check=True)
             self.assertEqual(result.stdout, render_brief(growth, funnel))
+            growth["cohorts"][0]["metrics"]["activation_7d"] = ratio(489, 1200, immature=0)
+            growth_path.write_text(json.dumps(growth), encoding="utf-8")
+            result = subprocess.run(command, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(result.stderr, "growth brief: Unsafe released nested-window difference\n")
+            del growth["cohorts"][0]["metrics"]["activation_7d"]
+            growth_path.write_text(json.dumps(growth), encoding="utf-8")
             funnel["groups"]["overall"]["associated_prayer_users"] = ratio(19, 20)
             funnel_path.write_text(json.dumps(funnel), encoding="utf-8")
             result = subprocess.run(command, capture_output=True, text=True, check=False)
