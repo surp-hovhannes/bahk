@@ -530,6 +530,20 @@ class GrowthBriefTests(unittest.TestCase):
                     else:
                         self.assertEqual(result.returncode, 0)
                         self.assertEqual(result.stdout, render_brief(growth, funnel))
+            overall = {"accepted_tickets": ratio(60, 100)}
+            funnel["groups"]["overall"] = overall
+            for receipts, rejected in ((60, False), (50, False), (59, True), (61, True)):
+                with self.subTest(receipts_without_coverage_row=receipts):
+                    overall["receipt:ok"] = ratio(receipts, receipts)
+                    funnel_path.write_text(json.dumps(funnel), encoding="utf-8")
+                    result = subprocess.run(command, capture_output=True, text=True, check=False)
+                    if rejected:
+                        self.assertEqual(result.returncode, 2)
+                        self.assertEqual(result.stdout, "")
+                        self.assertEqual(result.stderr, "growth brief: Unsafe receipt coverage complement\n")
+                    else:
+                        self.assertEqual(result.returncode, 0)
+                        self.assertEqual(result.stdout, render_brief(growth, funnel))
             funnel_path.write_text('{"private-row": "secret", "private-row": 123}', encoding="utf-8")
             result = subprocess.run(command, capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 2)
