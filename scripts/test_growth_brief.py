@@ -403,6 +403,26 @@ class GrowthBriefTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertEqual(result.stdout, "")
             self.assertEqual(result.stderr, "growth brief: Inconsistent prompt denominator or suppression\n")
+            del funnel["permission_prompts"]["first_fast_join:selected:enable"]
+            overall = funnel["groups"]["overall"]
+            overall.update({name: {"count": 20} for name in (
+                "matched_opens", "unmatched_opens", "open:tap", "open:cold_start",
+            )})
+            for cold_starts, rejected in ((20, False), (10, False), (19, True), (21, True), (None, False)):
+                with self.subTest(cold_starts=cold_starts):
+                    if cold_starts is None:
+                        del overall["open:cold_start"]
+                    else:
+                        overall["open:cold_start"] = {"count": cold_starts}
+                    funnel_path.write_text(json.dumps(funnel), encoding="utf-8")
+                    result = subprocess.run(command, capture_output=True, text=True, check=False)
+                    if rejected:
+                        self.assertEqual(result.returncode, 2)
+                        self.assertEqual(result.stdout, "")
+                        self.assertEqual(result.stderr, "growth brief: Unsafe open entry remainder\n")
+                    else:
+                        self.assertEqual(result.returncode, 0)
+                        self.assertEqual(result.stdout, render_brief(growth, funnel))
             funnel_path.write_text('{"private-row": "secret", "private-row": 123}', encoding="utf-8")
             result = subprocess.run(command, capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 2)

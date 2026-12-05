@@ -305,6 +305,12 @@ def validate_funnel_group(group, minimum):
         if name in aliases
     }
     require(len(open_counts) <= 1, "Inconsistent open coverage suppression")
+    entry_partition = ("matched_opens", "unmatched_opens", "open:tap", "open:cold_start")
+    if all(type(aliases.get(name)) is int for name in entry_partition):
+        matched, unmatched, taps, cold_starts = (aliases[name] for name in entry_partition)
+        # The producer protects the internal count of opens with unrecognized entries.
+        remainder = matched + unmatched - taps - cold_starts
+        require(remainder == 0 or remainder >= minimum, "Unsafe open entry remainder")
     if {"matched_opens", "opens_missing_session"} <= aliases.keys():
         matched, missing = aliases["matched_opens"], aliases["opens_missing_session"]
         if type(matched) is int:
