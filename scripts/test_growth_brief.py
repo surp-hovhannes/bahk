@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from scripts.growth_brief import render_brief
@@ -35,7 +36,12 @@ def producer_functions():
         {"ACTIVATION", "RETENTION", "NESTED", "_cell", "_metric", "_suppress_numerator", "_suppress_nested"},
         {"math": math},
     )
-    return load_producer_definitions("notification_funnel", {"_release", "_DisclosureGraph"}, functions)
+    load_producer_definitions(
+        "event_schema", {"NOTIFICATION_PROMPT_CHOICES", "NOTIFICATION_PROMPT_TRIGGERS"}, functions,
+    )
+    return load_producer_definitions(
+        "notification_funnel", {"_release", "_DisclosureGraph", "_protect_output", "_denominator"}, functions,
+    )
 
 
 def ratio(n, d, percent=None, interval=None, **extra):
@@ -370,6 +376,92 @@ class GrowthBriefTests(unittest.TestCase):
         funnel["groups"]["overall"]["provider_accepted"] = ratio(60, 100, 60, [50, 69])
         with self.assertRaisesRegex(ValueError, "Inconsistent notification denominator or suppression"):
             render_brief(growth, funnel)
+
+    def test_rejects_unsafe_provider_and_receipt_relationships_without_stdout(self):
+        for name, cells in (
+            ("attempt partition", {"provider_accepted": (60, 100), "provider_rejected": (20, 100),
+                                   "send_error": (19, 100)}),
+            ("ticket subset", {"provider_accepted": (60, 100), "accepted_tickets": (59, 100)}),
+            ("more tickets than acceptances", {"provider_accepted": (60, 100), "accepted_tickets": (61, 100)}),
+            ("send failure partition", {"provider_rejected": (20, 100), "send_error": (20, 100),
+                                        "send_error:other": (39, 100)}),
+            ("receipt partition", {"receipt:ok": (60, 100), "receipt:error": (39, 100)}),
+            ("receipt error partition", {"receipt:error": (60, 100), "receipt_error:other": (59, 100)}),
+            ("linked suppression", {"accepted_tickets": ("suppressed", "suppressed"),
+                                    "receipt:ok": (20, 40)}),
+            ("decreasing activation", {}),
+        ):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                growth, funnel = reports()
+                overall = funnel["groups"]["overall"]
+                overall.pop("attempted_tokens")
+                overall.pop("provider_accepted")
+                overall.update({key: ratio(*value) for key, value in cells.items()})
+                if name == "decreasing activation":
+                    growth["cohorts"][0]["metrics"]["activation_7d"] = ratio(460, 1200, immature=0)
+                growth_path = Path(directory) / "growth.json"
+                funnel_path = Path(directory) / "funnel.json"
+                growth_path.write_text(json.dumps(growth), encoding="utf-8")
+                funnel_path.write_text(json.dumps(funnel), encoding="utf-8")
+                result = subprocess.run(
+                    [sys.executable, str(Path(__file__).with_name("growth_brief.py")), str(growth_path), str(funnel_path)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
+
+    def test_accepts_actual_provider_partition_releases(self):
+        functions = producer_functions()
+        for legacy_attempts in (0, 1, 10):
+            with self.subTest(legacy_attempts=legacy_attempts):
+                growth, funnel = reports()
+                outcome_ranges = {
+                    "attempted_tokens": range(100 + legacy_attempts),
+                    "provider_accepted": range(60),
+                    "provider_rejected": range(60, 80),
+                    "send_error": range(80, 100),
+                    "send_error:other": range(60, 100),
+                    "accepted_tickets": range(60),
+                    "receipts_received": range(40),
+                    "receipt:ok": range(20),
+                    "receipt:error": range(20, 40),
+                    "receipt_error:other": range(20, 40),
+                }
+                counters = defaultdict(Counter)
+                contributors = defaultdict(set)
+                for kind in ("overall", "admin_manual"):
+                    for key, members in outcome_ranges.items():
+                        counters[kind][key] = len(members)
+                        contributors[kind, key] = {(uid, uid) for uid in members}
+                groups = {
+                    kind: {
+                        key: {"count": counts[key]} if key == "attempted_tokens" else
+                        functions["_release"](counts[key], counts[functions["_denominator"](key)], 10)
+                        for key in outcome_ranges
+                    }
+                    for kind, counts in counters.items()
+                }
+                for metrics in groups.values():
+                    for action in ("prayer", "fast_join"):
+                        metrics[f"associated_{action}_users"] = functions["_release"](0, 0, 10)
+                prompts = {key: {} for key in (
+                    f"{trigger}:{stage}:{choice}"
+                    for trigger in functions["NOTIFICATION_PROMPT_TRIGGERS"]
+                    for stage, choices in functions["NOTIFICATION_PROMPT_CHOICES"].items()
+                    for choice in choices
+                )}
+                prompts.update({f"{trigger}:unmatched": {} for trigger in functions["NOTIFICATION_PROMPT_TRIGGERS"]})
+                # Seed the presence of the percent field as the producer does.
+                for key, cell in prompts.items():
+                    if ":selected:" in key or ":os_result:" in key:
+                        cell.update(functions["_release"](0, 0, 10))
+                functions["_protect_output"](
+                    groups, prompts, counters, defaultdict(set), dict.fromkeys(groups, 0),
+                    defaultdict(set), 10, contributors,
+                )
+                funnel.update(groups=groups, permission_prompts=prompts)
+                expected = "Suppressed | Suppressed" if legacy_attempts == 1 else f"60 | {100 + legacy_attempts}"
+                self.assertIn(f"| Provider acceptance | {expected} |", render_brief(growth, funnel))
 
     def test_cli_writes_complete_output_or_a_generic_error(self):
         script = Path(__file__).with_name("growth_brief.py")
