@@ -3,6 +3,7 @@
 import argparse
 import json
 from datetime import datetime, timedelta
+from itertools import product
 from pathlib import Path
 
 GROWTH_ROWS = {
@@ -266,6 +267,50 @@ def validate_growth(report, end, minimum):
     return cutoff, cohort
 
 
+def validate_provider_disclosure(aliases, minimum):
+    # Each tuple is a disjoint breakdown in the producer. Failure outcomes and
+    # failure categories describe the same population and are alternatives.
+    partitions = {
+        "attempted_tokens": (("provider_accepted", "send_failures"),),
+        "provider_accepted": (("accepted_tickets",),),
+        "accepted_tickets": (("receipts_received",),),
+        "receipts_received": (("receipt:ok", "receipt:error"),),
+        "receipt:error": (tuple(key for key in aliases if key.startswith("receipt_error:")),),
+        "send_failures": (
+            ("provider_rejected", "send_error"),
+            tuple(key for key in aliases if key.startswith("send_error:")),
+        ),
+    }
+    linked = partitions.keys() | {
+        metric for breakdowns in partitions.values() for parts in breakdowns for metric in parts
+    }
+    visibility = {aliases[name] == "suppressed" for name in linked & aliases.keys()}
+    require(len(visibility) <= 1, "Inconsistent provider or receipt suppression")
+
+    def visible_subtotals(name):
+        # Expand through missing intermediates using only visible descendants.
+        # These temporary sums are used solely to check the input.
+        subtotals = {
+            sum(counts)
+            for parts in partitions.get(name, ())
+            for counts in product(*(visible_subtotals(part) for part in parts))
+        }
+        total = aliases.get(name)
+        if name == "send_failures" and all(
+            type(aliases.get(part)) is int for part in ("provider_rejected", "send_error")
+        ):
+            total = aliases["provider_rejected"] + aliases["send_error"]
+        if type(total) is int:
+            require(
+                all(total == subtotal or total - subtotal >= minimum for subtotal in subtotals),
+                "Unsafe provider or receipt remainder",
+            )
+            subtotals.add(total)
+        return subtotals or {0}
+
+    visible_subtotals("attempted_tokens")
+
+
 def validate_funnel_group(group, minimum):
     aliases = {}
 
@@ -296,38 +341,7 @@ def validate_funnel_group(group, minimum):
             raise ValueError("Unexpected notification metric")
         bind(denominator, cell["mature_denominator"])
 
-    provider_outcomes = ("provider_accepted", "provider_rejected", "send_error")
-    receipt_outcomes = ("receipt:ok", "receipt:error")
-    send_errors = tuple(name for name in aliases if name.startswith("send_error:"))
-    receipt_errors = tuple(name for name in aliases if name.startswith("receipt_error:"))
-
-    # The producer links these partitions through their shared totals and the
-    # accepted-ticket subset. Omitted rows carry no suppression assertion.
-    linked = (
-        "attempted_tokens", *provider_outcomes, "accepted_tickets", "receipts_received",
-        *receipt_outcomes, *send_errors, *receipt_errors,
-    )
-    visibility = {aliases[name] == "suppressed" for name in linked if name in aliases}
-    require(len(visibility) <= 1, "Inconsistent provider or receipt suppression")
-
-    def check_remainder(total, parts, message):
-        if type(total) is int:
-            remainder = total - sum(aliases[name] for name in parts if type(aliases.get(name)) is int)
-            require(remainder == 0 or remainder >= minimum, message)
-
-    # Accepted tickets are disjoint from rejections and errors even when the
-    # provider acceptance row is omitted.
-    attempt_parts = provider_outcomes
-    if "provider_accepted" not in aliases:
-        attempt_parts = ("accepted_tickets", "provider_rejected", "send_error")
-    check_remainder(aliases.get("attempted_tokens"), attempt_parts, "Unsafe provider outcome remainder")
-    check_remainder(aliases.get("provider_accepted"), ("accepted_tickets",), "Unsafe accepted ticket complement")
-    check_remainder(aliases.get("accepted_tickets"), ("receipts_received",), "Unsafe receipt coverage complement")
-    check_remainder(aliases.get("receipts_received"), receipt_outcomes, "Unsafe receipt outcome remainder")
-    check_remainder(aliases.get("receipt:error"), receipt_errors, "Unsafe receipt error remainder")
-    if all(type(aliases.get(name)) is int for name in ("provider_rejected", "send_error")):
-        failures = aliases["provider_rejected"] + aliases["send_error"]
-        check_remainder(failures, send_errors, "Unsafe send failure remainder")
+    validate_provider_disclosure(aliases, minimum)
 
     destination_total = aliases.get("destination_events")
     if type(destination_total) is int:

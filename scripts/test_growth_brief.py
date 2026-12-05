@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from collections import Counter, defaultdict
+from itertools import combinations
 from pathlib import Path
 
 from scripts.growth_brief import render_brief
@@ -383,6 +384,21 @@ class GrowthBriefTests(unittest.TestCase):
                                    "send_error": (19, 100)}),
             ("sparse attempt partition", {"provider_rejected": (20, 100), "send_error": (20, 100),
                                           "accepted_tickets": (59, 100)}),
+            ("sparse receipt denominator", {"provider_rejected": (20, 100), "send_error": (20, 100),
+                                             "receipt:ok": (20, 59)}),
+            ("sparse receipt denominator exceeds attempts", {
+                "provider_rejected": (20, 100), "send_error": (20, 100), "receipt:ok": (20, 61),
+            }),
+            ("sparse error categories and receipt denominator", {
+                "send_error:other": (40, 100), "receipt_error:other": (20, 59),
+            }),
+            ("sparse acceptance to receipt denominator", {
+                "provider_accepted": (60, 100), "receipt:ok": (20, 59),
+            }),
+            ("sparse receipt error outcome", {"receipt:ok": (40, 100), "receipt_error:other": (59, 100)}),
+            ("sparse receipt error outcome exceeds total", {
+                "receipt:ok": (40, 100), "receipt_error:other": (61, 100),
+            }),
             ("ticket subset", {"provider_accepted": (60, 100), "accepted_tickets": (59, 100)}),
             ("more tickets than acceptances", {"provider_accepted": (60, 100), "accepted_tickets": (61, 100)}),
             ("send failure partition", {"provider_rejected": (20, 100), "send_error": (20, 100),
@@ -465,6 +481,20 @@ class GrowthBriefTests(unittest.TestCase):
                 expected = "Suppressed | Suppressed" if legacy_attempts == 1 else f"60 | {100 + legacy_attempts}"
                 self.assertIn(f"| Provider acceptance | {expected} |", render_brief(growth, funnel))
 
+                # Remove rows from the real release while leaving denominator
+                # aliases in any remaining rows, just as in sparse inputs.
+                removable = (
+                    "provider_accepted", "accepted_tickets", "receipts_received", "receipt:error",
+                    "receipt_error:other", "provider_rejected", "send_error", "send_error:other",
+                )
+                for size in range(1, len(removable) + 1):
+                    for omitted in combinations(removable, size):
+                        with self.subTest(omitted=omitted):
+                            sparse = {key: cell for key, cell in groups["overall"].items() if key not in omitted}
+                            brief = render_brief(growth, {**funnel, "groups": {**groups, "overall": sparse}})
+                            if "provider_accepted" in omitted:
+                                self.assertIn("| Provider acceptance | Unavailable | Unavailable |", brief)
+
     def test_cli_writes_complete_output_or_a_generic_error(self):
         script = Path(__file__).with_name("growth_brief.py")
         with tempfile.TemporaryDirectory() as directory:
@@ -542,7 +572,7 @@ class GrowthBriefTests(unittest.TestCase):
                     if rejected:
                         self.assertEqual(result.returncode, 2)
                         self.assertEqual(result.stdout, "")
-                        self.assertEqual(result.stderr, "growth brief: Unsafe receipt coverage complement\n")
+                        self.assertEqual(result.stderr, "growth brief: Unsafe provider or receipt remainder\n")
                     else:
                         self.assertEqual(result.returncode, 0)
                         self.assertEqual(result.stdout, render_brief(growth, funnel))
