@@ -268,18 +268,21 @@ def validate_growth(report, end, minimum):
 
 
 def validate_provider_disclosure(aliases, minimum):
-    # Each tuple is a disjoint breakdown in the producer. Failure outcomes and
-    # failure categories describe the same population and are alternatives.
+    # Only exhaustive breakdowns can establish the exact parent total. Legacy
+    # attempts may have no recognized outcome, and acceptance does not imply a ticket.
+    exhaustive = {
+        "receipts_received": (("receipt:ok", "receipt:error"),),
+        "receipt:error": (tuple(f"receipt_error:{code}" for code in sorted(ERROR_CODES)),),
+        "send_failures": (
+            ("provider_rejected", "send_error"),
+            tuple(f"send_error:{code}" for code in sorted(ERROR_CODES)),
+        ),
+    }
     partitions = {
+        **exhaustive,
         "attempted_tokens": (("provider_accepted", "send_failures"),),
         "provider_accepted": (("accepted_tickets",),),
         "accepted_tickets": (("receipts_received",),),
-        "receipts_received": (("receipt:ok", "receipt:error"),),
-        "receipt:error": (tuple(key for key in aliases if key.startswith("receipt_error:")),),
-        "send_failures": (
-            ("provider_rejected", "send_error"),
-            tuple(key for key in aliases if key.startswith("send_error:")),
-        ),
     }
     linked = partitions.keys() | {
         metric for breakdowns in partitions.values() for parts in breakdowns for metric in parts
@@ -287,28 +290,27 @@ def validate_provider_disclosure(aliases, minimum):
     visibility = {aliases[name] == "suppressed" for name in linked & aliases.keys()}
     require(len(visibility) <= 1, "Inconsistent provider or receipt suppression")
 
-    def visible_subtotals(name):
+    def visible_counts(name):
         # Expand through missing intermediates using only visible descendants.
         # These temporary sums are used solely to check the input.
-        subtotals = {
-            sum(counts)
-            for parts in partitions.get(name, ())
-            for counts in product(*(visible_subtotals(part) for part in parts))
-        }
         total = aliases.get(name)
-        if name == "send_failures" and all(
-            type(aliases.get(part)) is int for part in ("provider_rejected", "send_error")
-        ):
-            total = aliases["provider_rejected"] + aliases["send_error"]
+        subtotals = set()
+        for parts in partitions.get(name, ()):
+            child_totals, child_subtotals = zip(*(visible_counts(part) for part in parts))
+            subtotals.update(sum(counts) for counts in product(*child_subtotals))
+            if parts in exhaustive.get(name, ()) and all(type(value) is int for value in child_totals):
+                exact = sum(child_totals)
+                require(type(total) is not int or total == exact, "Inconsistent exhaustive notification breakdown")
+                total = exact
         if type(total) is int:
             require(
                 all(total == subtotal or total - subtotal >= minimum for subtotal in subtotals),
                 "Unsafe provider or receipt remainder",
             )
             subtotals.add(total)
-        return subtotals or {0}
+        return total, subtotals or {0}
 
-    visible_subtotals("attempted_tokens")
+    visible_counts("attempted_tokens")
 
 
 def validate_funnel_group(group, minimum):

@@ -16,7 +16,7 @@ from scripts.growth_brief import render_brief
 
 def load_producer_definitions(module, names, namespace):
     """Run the pure producer definitions without importing Django or opening a database."""
-    path = Path(__file__).resolve().parents[1] / "events" / f"{module}.py"
+    path = Path(__file__).resolve().parents[1] / f"{module}.py"
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     definitions = {}
     for node in tree.body:
@@ -33,15 +33,16 @@ def load_producer_definitions(module, names, namespace):
 
 def producer_functions():
     functions = load_producer_definitions(
-        "growth_cohorts",
+        "events/growth_cohorts",
         {"ACTIVATION", "RETENTION", "NESTED", "_cell", "_metric", "_suppress_numerator", "_suppress_nested"},
         {"math": math},
     )
     load_producer_definitions(
-        "event_schema", {"NOTIFICATION_PROMPT_CHOICES", "NOTIFICATION_PROMPT_TRIGGERS"}, functions,
+        "events/event_schema", {"NOTIFICATION_PROMPT_CHOICES", "NOTIFICATION_PROMPT_TRIGGERS"}, functions,
     )
+    load_producer_definitions("notifications/utils", {"EXPO_ERROR_CODES"}, functions)
     return load_producer_definitions(
-        "notification_funnel", {"_release", "_DisclosureGraph", "_protect_output", "_denominator"}, functions,
+        "events/notification_funnel", {"_release", "_DisclosureGraph", "_protect_output", "_denominator"}, functions,
     )
 
 
@@ -379,7 +380,21 @@ class GrowthBriefTests(unittest.TestCase):
             render_brief(growth, funnel)
 
     def test_rejects_unsafe_provider_and_receipt_relationships_without_stdout(self):
+        codes = producer_functions()["EXPO_ERROR_CODES"] | {"other"}
+        send_categories = {f"send_error:{code}": (0, 100) for code in codes}
+        send_categories["send_error:other"] = (40, 100)
+        receipt_categories = {f"receipt_error:{code}": (0, 100) for code in codes}
+        receipt_categories["receipt_error:other"] = (40, 100)
         for name, cells in (
+            ("complete send categories expose a small missing outcome", {
+                **send_categories, "provider_rejected": (39, 100),
+            }),
+            ("complete send categories disagree with complete outcomes", {
+                **send_categories, "provider_rejected": (20, 100), "send_error": (30, 100),
+            }),
+            ("complete receipt categories disagree with receipt error", {
+                **receipt_categories, "receipt:error": (50, 100),
+            }),
             ("attempt partition", {"provider_accepted": (60, 100), "provider_rejected": (20, 100),
                                    "send_error": (19, 100)}),
             ("sparse attempt partition", {"provider_rejected": (20, 100), "send_error": (20, 100),
@@ -445,6 +460,9 @@ class GrowthBriefTests(unittest.TestCase):
                     "receipt:error": range(20, 40),
                     "receipt_error:other": range(20, 40),
                 }
+                for code in functions["EXPO_ERROR_CODES"]:
+                    outcome_ranges[f"send_error:{code}"] = range(0)
+                    outcome_ranges[f"receipt_error:{code}"] = range(0)
                 counters = defaultdict(Counter)
                 contributors = defaultdict(set)
                 for kind in ("overall", "admin_manual"):
