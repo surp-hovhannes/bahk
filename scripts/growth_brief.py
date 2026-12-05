@@ -315,7 +315,12 @@ def validate_funnel_group(group, minimum):
             remainder = total - sum(aliases[name] for name in parts if type(aliases.get(name)) is int)
             require(remainder == 0 or remainder >= minimum, message)
 
-    check_remainder(aliases.get("attempted_tokens"), provider_outcomes, "Unsafe provider outcome remainder")
+    # Accepted tickets are disjoint from rejections and errors even when the
+    # provider acceptance row is omitted.
+    attempt_parts = provider_outcomes
+    if "provider_accepted" not in aliases:
+        attempt_parts = ("accepted_tickets", "provider_rejected", "send_error")
+    check_remainder(aliases.get("attempted_tokens"), attempt_parts, "Unsafe provider outcome remainder")
     check_remainder(aliases.get("provider_accepted"), ("accepted_tickets",), "Unsafe accepted ticket complement")
     check_remainder(aliases.get("accepted_tickets"), ("receipts_received",), "Unsafe receipt coverage complement")
     check_remainder(aliases.get("receipts_received"), receipt_outcomes, "Unsafe receipt outcome remainder")

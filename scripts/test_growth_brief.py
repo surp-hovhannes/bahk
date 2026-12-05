@@ -381,6 +381,8 @@ class GrowthBriefTests(unittest.TestCase):
         for name, cells in (
             ("attempt partition", {"provider_accepted": (60, 100), "provider_rejected": (20, 100),
                                    "send_error": (19, 100)}),
+            ("sparse attempt partition", {"provider_rejected": (20, 100), "send_error": (20, 100),
+                                          "accepted_tickets": (59, 100)}),
             ("ticket subset", {"provider_accepted": (60, 100), "accepted_tickets": (59, 100)}),
             ("more tickets than acceptances", {"provider_accepted": (60, 100), "accepted_tickets": (61, 100)}),
             ("send failure partition", {"provider_rejected": (20, 100), "send_error": (20, 100),
