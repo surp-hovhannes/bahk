@@ -423,6 +423,21 @@ class GrowthBriefTests(unittest.TestCase):
                     else:
                         self.assertEqual(result.returncode, 0)
                         self.assertEqual(result.stdout, render_brief(growth, funnel))
+            for total, rejected in ((40, False), (50, False), (41, True), (39, True)):
+                with self.subTest(destination_total=total):
+                    overall.update({
+                        "destination:prayer_set:opened": ratio(20, total),
+                        "destination:fast:rejected": ratio(20, total),
+                    })
+                    funnel_path.write_text(json.dumps(funnel), encoding="utf-8")
+                    result = subprocess.run(command, capture_output=True, text=True, check=False)
+                    if rejected:
+                        self.assertEqual(result.returncode, 2)
+                        self.assertEqual(result.stdout, "")
+                        self.assertEqual(result.stderr, "growth brief: Unsafe destination remainder\n")
+                    else:
+                        self.assertEqual(result.returncode, 0)
+                        self.assertEqual(result.stdout, render_brief(growth, funnel))
             funnel_path.write_text('{"private-row": "secret", "private-row": 123}', encoding="utf-8")
             result = subprocess.run(command, capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 2)

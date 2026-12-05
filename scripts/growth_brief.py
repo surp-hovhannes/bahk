@@ -298,6 +298,16 @@ def validate_funnel_group(group, minimum):
             raise ValueError("Unexpected notification metric")
         bind(denominator, cell["mature_denominator"])
 
+    destination_total = aliases.get("destination_events")
+    if type(destination_total) is int:
+        # Treat omitted rows as part of the remainder of the producer's partition.
+        visible_destinations = sum(
+            count for name, count in aliases.items()
+            if name.startswith("destination:") and type(count) is int
+        )
+        remainder = destination_total - visible_destinations
+        require(remainder == 0 or remainder >= minimum, "Unsafe destination remainder")
+
     # The producer links both open partitions and missing-session coverage.
     open_counts = {
         aliases[name] == "suppressed" for name in
