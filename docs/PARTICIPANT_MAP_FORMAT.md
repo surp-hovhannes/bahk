@@ -36,7 +36,19 @@ The raster trial saved the same 10×6 inch figure with the existing tight bounds
 
 1. Deploy the backend with the flag off. Confirm a staging worker can generate the existing SVG and that its endpoint returns `format: "svg"`.
 2. Enable `PARTICIPANT_MAP_PNG_ENABLED=true` on staging generation workers, restart them, and run `python manage.py regenerate_map FAST_ID --wait` for representative global and US-only fasts with coordinates. Confirm a new `fast_maps/*.png` key, HTTP 200, `Content-Type: image/png`, `Cache-Control: max-age=2592000`, and matching `format: "png"` from the API. Allow up to one hour for metadata caching and verify on iOS and Android, including an older supported release.
-3. Get explicit approval for production enablement and regeneration before enabling the flag on production generation workers. Beat and stale-map requests can regenerate maps as soon as enabled workers process tasks. For an immediate canary, coordinate remap timing around beat and run `python manage.py regenerate_map FAST_ID --wait` for one approved ID. This flag is worker-wide. Use an isolated worker/queue if approval is limited to a single fast. After approval for wider rollout, use the daily beat or regenerate approved IDs individually. No bulk backfill is needed.
+3. Get explicit approval for production enablement and regeneration. For a single-fast canary, keep the flag off on normal workers and start a temporary PNG worker subscribed only to a dedicated queue. Confirm it is the sole consumer of that queue.
+
+   ```sh
+   PARTICIPANT_MAP_PNG_ENABLED=true celery -A bahk worker -Q participant-map-png-canary -n participant-map-png-canary@%h --loglevel=info
+   ```
+
+   In a separate shell using the same Celery broker, replace `FAST_ID` with the approved integer ID and dispatch the task directly to the canary queue.
+
+   ```sh
+   python manage.py shell -c 'from hub.tasks.mapping_tasks import generate_participant_map; task = generate_participant_map.apply_async(args=[FAST_ID], queue="participant-map-png-canary"); print(task.id, flush=True); print(task.get(timeout=300))'
+   ```
+
+   `regenerate_map FAST_ID --wait` sends work to the normal queue. Coordinate the canary with beat and any pending regeneration for the approved fast, since an SVG worker can overwrite the canary map if it later processes that fast. Check for a successful task result and verify delivery as in step 2, then stop the temporary worker. After approval for wider rollout, enable the flag on normal generation workers and use the daily beat or regenerate approved IDs individually.
 4. Compare response bytes, worker time, map display and Sentry iOS hang rate against the baseline. At 533 fetches with the benchmark sizes, the bodies total about 32 MB instead of 166 MB, a saving of about 135 MB per week at that request volume. This is an uncompressed-body estimate using decimal MB.
 5. To roll back with production approval, disable the flag on generation workers, restart them, and regenerate affected IDs with the same command or let normal scheduling refresh them. Existing PNG rows continue to serve PNG until regenerated. Keep prior objects available for cached metadata and allow for the one-hour response cache.
 
