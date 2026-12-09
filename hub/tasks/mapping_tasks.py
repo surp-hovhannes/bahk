@@ -1,12 +1,13 @@
 """
 Map generation tasks for the hub app.
 
-This module generates simple SVG world maps with dots representing fast participants,
+This module generates world maps with dots representing fast participants,
 with clustering support for areas with many participants.
 """
 import time
 import logging
 from uuid import uuid4
+from django.conf import settings
 from django.core.files.base import ContentFile
 from django.utils import timezone
 from celery import shared_task
@@ -68,25 +69,34 @@ def download_world_map():
         return world
 
 
-def generate_participant_map_svg(participant_locations, output_path, 
-                                clustering_distance=0.5, min_cluster_size=3,
-                                map_width=10, map_height=6, dpi=150,
-                                location_names=None):
+def render_participant_map(
+    participant_locations,
+    output_path,
+    clustering_distance=0.5,
+    min_cluster_size=3,
+    map_width=10,
+    map_height=6,
+    dpi=150,
+    location_names=None,
+    *,
+    file_format="svg",
+):
     """
-    Generate an SVG map showing participant locations with clustering.
+    Generate a map showing participant locations with clustering.
     
     Args:
         participant_locations: List of (longitude, latitude) tuples
-        output_path: Path to save the SVG file
+        output_path: Path to save the map file
         clustering_distance: Distance (in degrees) for clustering points
         min_cluster_size: Minimum number of points to form a cluster
         map_width: Width of the map in inches
         map_height: Height of the map in inches
         dpi: Resolution of the map
         location_names: Optional list of location names corresponding to participant_locations
+        file_format: Image format for the saved map
     
     Returns:
-        Path to the generated SVG file
+        Path to the generated map file
     """
     try:
         # Initialize location_names if not provided (but we won't use them for labels)
@@ -254,8 +264,8 @@ def generate_participant_map_svg(participant_locations, output_path,
                         linewidth=0.5
                     )
             
-            # Save the plot to SVG file
-            plt.savefig(output_path, format='svg', bbox_inches='tight', pad_inches=0.1)
+            # Save the plot with the same crop for both formats.
+            fig.savefig(output_path, format=file_format, bbox_inches='tight', pad_inches=0.1)
             plt.close(fig)
             
             logger.info(f"Generated participant map at {output_path}")
@@ -273,7 +283,7 @@ def generate_participant_map_svg(participant_locations, output_path,
             ax.set_axis_off()
             plt.tight_layout()
             fig.patch.set_facecolor('none')
-            plt.savefig(output_path, format='svg', bbox_inches='tight', pad_inches=0.1)
+            fig.savefig(output_path, format=file_format, bbox_inches='tight', pad_inches=0.1)
             plt.close(fig)
             
             logger.info(f"Generated empty participant map at {output_path} (no valid locations)")
@@ -296,9 +306,6 @@ def create_map(fast_id, file_format='svg', dpi=100):
     Returns:
         A tuple of (map_file, participant_count)
     """
-    # Always use SVG regardless of what was passed
-    file_format = 'svg'
-    
     try:
         # Get Fast instance
         fast = Fast.objects.get(id=fast_id)
@@ -324,13 +331,13 @@ def create_map(fast_id, file_format='svg', dpi=100):
             # Return empty file with 0 participants
             return ContentFile(b'', name=f"map_{fast_id}_{uuid4()}.{file_format}"), 0
         
-        # Create a temporary file path for the SVG
-        with tempfile.NamedTemporaryFile(suffix='.svg', delete=False) as temp_file:
+        # Create a temporary file path for the map.
+        with tempfile.NamedTemporaryFile(suffix=f'.{file_format}', delete=False) as temp_file:
             temp_path = temp_file.name
         
         try:
             # Generate the map using our standalone function
-            generate_participant_map_svg(
+            render_participant_map(
                 participant_locations=locations,
                 output_path=temp_path,
                 clustering_distance=0.5,
@@ -338,15 +345,16 @@ def create_map(fast_id, file_format='svg', dpi=100):
                 map_width=10,
                 map_height=6,
                 dpi=dpi,
-                location_names=location_names
+                location_names=location_names,
+                file_format=file_format,
             )
             
-            # Read the generated SVG file
+            # Read the generated file.
             with open(temp_path, 'rb') as f:
-                svg_content = f.read()
+                map_content = f.read()
             
             # Create a ContentFile for Django storage
-            map_file = ContentFile(svg_content, name=f"map_{fast_id}_{uuid4()}.{file_format}")
+            map_file = ContentFile(map_content, name=f"map_{fast_id}_{uuid4()}.{file_format}")
             
             return map_file, participant_count
             
@@ -400,7 +408,7 @@ def generate_sample_map(output_path=None):
         output_dir.mkdir(exist_ok=True, parents=True)
         output_path = output_dir / "sample_participant_map.svg"
     
-    return generate_participant_map_svg(all_points, str(output_path), location_names=all_names)
+    return render_participant_map(all_points, str(output_path), location_names=all_names)
 
 
 @shared_task(bind=True, max_retries=3, name='hub.tasks.generate_participant_map')
@@ -424,8 +432,11 @@ def generate_participant_map(self, fast_id, delay=0):
         logger.info(f"Generating map for Fast ID: {fast_id}")
         fast = Fast.objects.get(id=fast_id)
         
-        # Generate the map (always SVG)
-        map_file, participant_count = create_map(fast_id)
+        # At 72 DPI the tightly cropped 10-inch figure is about 2x phone width.
+        file_format = "png" if settings.PARTICIPANT_MAP_PNG_ENABLED else "svg"
+        map_file, participant_count = create_map(
+            fast_id, file_format=file_format, dpi=72 if file_format == "png" else 100
+        )
         
         # Save to database after rendering so a failed generation preserves old maps.
         participant_map = (
@@ -440,6 +451,7 @@ def generate_participant_map(self, fast_id, delay=0):
                 pk=participant_map.pk
             ).delete()
         participant_map.map_file = map_file
+        participant_map.format = file_format
         participant_map.participant_count = participant_count
         participant_map.save()
         
