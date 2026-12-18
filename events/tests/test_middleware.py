@@ -13,16 +13,28 @@ import uuid
 from datetime import timedelta
 from unittest.mock import patch
 
-from django.test import TestCase, RequestFactory, override_settings
+from django.test import SimpleTestCase, TestCase, RequestFactory, override_settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.utils import timezone
 
-from events.middleware import AnalyticsTrackingMiddleware
+from events.middleware import AnalyticsTrackingMiddleware, sanitize_attribution
 from events.models import Event, EventType
 from hub.models import Profile, Church
 
 User = get_user_model()
+
+
+class AttributionSanitizerTests(SimpleTestCase):
+    def test_normalizes_allowed_values(self):
+        self.assertEqual(sanitize_attribution('  2 Lent._~+-  '), '2 lent._~+-')
+        self.assertEqual(sanitize_attribution('A' * 100), 'a' * 100)
+
+    def test_rejects_invalid_values(self):
+        for value in (None, '', '   ', 'a@b.com', 'a' * 101, 'a/b', 'a:b', 'a%b',
+                      'a"b', "a'b", 'a\nb', 'a\x00b', '_start', 'café'):
+            with self.subTest(value=value):
+                self.assertIsNone(sanitize_attribution(value))
 
 
 @override_settings(
@@ -312,41 +324,57 @@ class AnalyticsTrackingMiddlewareTest(TestCase):
         
         self.assertEqual(self.profile.join_source, 'email_link')
     
-    def test_utm_parameters_only_update_when_changed(self):
-        """Test that UTM parameters only update profile when values change."""
-        # Set initial UTM data
-        self.profile.utm_source = 'facebook'
-        self.profile.utm_campaign = 'lent2024'
-        self.profile.save()
-        
-        # Mock the profile save method to track calls
-        with patch.object(self.profile, 'save') as mock_save:
-            request = self.factory.get('/api/fasts/?utm_source=facebook&utm_campaign=lent2024')
-            request.user = self.user
-            
-            self.middleware.process_request(request)
-            
-            # Save should not be called since values haven't changed
-            mock_save.assert_not_called()
-    
-    def test_utm_parameters_update_when_values_change(self):
-        """Test that UTM parameters update profile when values change."""
-        # Set initial UTM data
-        self.profile.utm_source = 'facebook'
-        self.profile.utm_campaign = 'lent2024'
-        self.profile.save()
-        
-        request = self.factory.get('/api/fasts/?utm_source=instagram&utm_campaign=easter2024')
+    def ingest(self, path='/api/fasts/', header=None, **params):
+        request = self.factory.get(path, params, HTTP_X_JOIN_SOURCE=header)
         request.user = self.user
-        
         self.middleware.process_request(request)
-        
-        # Reload profile from database
         self.profile.refresh_from_db()
-        
-        self.assertEqual(self.profile.utm_source, 'instagram')
-        self.assertEqual(self.profile.utm_campaign, 'easter2024')
-    
+
+    def test_existing_attribution_wins_even_with_stale_profile_cache(self):
+        Profile.objects.filter(pk=self.profile.pk).update(
+            utm_source='facebook', utm_campaign='lent2024', join_source='email'
+        )
+        self.ingest(utm_source='instagram', utm_campaign='easter2024', header='push')
+        self.assertEqual(self.profile.utm_source, 'facebook')
+        self.assertEqual(self.profile.utm_campaign, 'lent2024')
+        self.assertEqual(self.profile.join_source, 'email')
+
+    def test_normalizes_and_keeps_first_join_source_independently(self):
+        self.ingest(header='  Email_Link  ')
+        self.ingest(utm_source='  Web  ', utm_campaign=' Lent 2026 ', join_source='push')
+        self.assertEqual(self.profile.utm_source, 'web')
+        self.assertEqual(self.profile.utm_campaign, 'lent 2026')
+        self.assertEqual(self.profile.join_source, 'email_link')
+
+    def test_invalid_sources_and_unpaired_campaign_are_ignored(self):
+        self.ingest(utm_campaign='lent', header='a@b.com')
+        for value in ('a@b.com', 'a' * 101, 'a/b', '', '   '):
+            with self.subTest(value=value):
+                self.ingest(utm_source=value, utm_campaign='lent', join_source=value)
+                self.assertIsNone(self.profile.utm_source)
+                self.assertIsNone(self.profile.utm_campaign)
+                self.assertIsNone(self.profile.join_source)
+
+    def test_invalid_campaign_cannot_be_filled_by_later_touch(self):
+        self.ingest(utm_source='web', utm_campaign='bad/path')
+        self.ingest(utm_source='web', utm_campaign='later', join_source='push')
+        self.assertEqual(self.profile.utm_source, 'web')
+        self.assertIsNone(self.profile.utm_campaign)
+        self.assertEqual(self.profile.join_source, 'push')
+
+    def test_preserves_legacy_campaign_with_blank_source(self):
+        Profile.objects.filter(pk=self.profile.pk).update(utm_source='', utm_campaign='legacy', join_source='')
+        self.ingest(utm_source='web', utm_campaign='later', join_source='push')
+        self.assertEqual(self.profile.utm_source, 'web')
+        self.assertEqual(self.profile.utm_campaign, 'legacy')
+        self.assertEqual(self.profile.join_source, 'push')
+
+    def test_public_request_skips_attribution(self):
+        self.ingest('/api/v1/fasts/', utm_source='web', utm_campaign='lent', header='email')
+        self.assertIsNone(self.profile.utm_source)
+        self.assertIsNone(self.profile.utm_campaign)
+        self.assertIsNone(self.profile.join_source)
+
     def test_user_without_profile_skips_utm_ingestion(self):
         """Test that UTM ingestion is skipped for users without profiles."""
         # Create user without profile
@@ -385,11 +413,11 @@ class AnalyticsTrackingMiddlewareTest(TestCase):
         request = self.factory.get('/api/fasts/?utm_source=facebook')
         request.user = self.user
         
-        # Mock profile save to raise an exception
-        with patch.object(Profile, 'save', side_effect=Exception('Save Error')):
+        with patch('django.db.models.query.QuerySet.update', side_effect=Exception('Write error')) as update:
             # Should not raise an exception
             result = self.middleware.process_request(request)
             
+            update.assert_called_once_with(utm_source='facebook')
             self.assertIsNone(result)
     
     def test_session_request_counter_increments(self):

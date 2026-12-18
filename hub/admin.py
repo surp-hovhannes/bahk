@@ -689,7 +689,7 @@ class ProfileAdmin(admin.ModelAdmin):
     )
     list_display_links = ("user", "church_link", "fast_links", "profile_image_preview")
     ordering = ("church", "user")
-    list_filter = ("church", "fasts", "user__date_joined")
+    list_filter = ("church", "fasts", "user__date_joined", "utm_source", "join_source")
     search_fields = (
         "user__email", "user__username", "user__first_name", "user__last_name",
         "name", "location",
@@ -697,7 +697,7 @@ class ProfileAdmin(admin.ModelAdmin):
     search_help_text = "Search by account email/name, profile name, or location."
     sortable_by = ("user", "church_link", "name", "location", "joined_date")
     autocomplete_fields = ("user", "church", "fasts")
-    readonly_fields = ("profile_image_preview",)
+    readonly_fields = ("profile_image_preview", "utm_source", "utm_campaign", "join_source")
 
     @admin.display(description="Church", ordering="church__name")
     def church_link(self, profile):

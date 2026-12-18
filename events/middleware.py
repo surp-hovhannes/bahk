@@ -6,12 +6,21 @@ This is lightweight and safe: it gracefully skips tracking if event types are
 not initialized, and only runs for authenticated users.
 """
 
+import re
 import uuid
+from django.db import transaction
 from django.utils import timezone
 from django.core.cache import cache
 from django.utils.deprecation import MiddlewareMixin
 from django.conf import settings
-from hub.utils import get_user_profile_safe
+from hub.models import Profile
+
+
+def sanitize_attribution(value):
+    if not isinstance(value, str):
+        return None
+    value = value.strip().lower()
+    return value if re.fullmatch(r'[a-z0-9][a-z0-9 ._~+-]{0,99}', value) else None
 
 
 def session_cache_key(user_id):
@@ -162,30 +171,31 @@ class AnalyticsTrackingMiddleware(MiddlewareMixin):
 
     def _ingest_utm_params(self, request, user):
         params = getattr(request, 'query_params', None) or getattr(request, 'GET', {})
-        utm_source = params.get('utm_source')
-        utm_campaign = params.get('utm_campaign')
-        join_source = params.get('join_source') or request.META.get('HTTP_X_JOIN_SOURCE')
-
-        # Update profile if values provided and changed
-        profile = get_user_profile_safe(user)
-        if profile is None:
-            # User has no profile, skip UTM ingestion
+        utm_source = sanitize_attribution(params.get('utm_source'))
+        join_source = sanitize_attribution(params.get('join_source')) or sanitize_attribution(
+            request.META.get('HTTP_X_JOIN_SOURCE')
+        )
+        if not utm_source and not join_source:
             return
-        fields_to_update = []
 
-        if utm_source is not None and utm_source != profile.utm_source:
-            profile.utm_source = utm_source
-            fields_to_update.append('utm_source')
-        if utm_campaign is not None and utm_campaign != profile.utm_campaign:
-            profile.utm_campaign = utm_campaign
-            fields_to_update.append('utm_campaign')
-        if join_source is not None and join_source != profile.join_source:
-            profile.join_source = join_source
-            fields_to_update.append('join_source')
+        try:
+            # Serialize competing first touches and avoid a stale user.profile cache.
+            with transaction.atomic():
+                profile = Profile.objects.select_for_update().get(user=user)
+                updates = {}
+                if utm_source and not profile.utm_source:
+                    updates['utm_source'] = utm_source
+                    campaign = sanitize_attribution(params.get('utm_campaign'))
+                    if campaign and not profile.utm_campaign:
+                        updates['utm_campaign'] = campaign
+                if join_source and not profile.join_source:
+                    updates['join_source'] = join_source
 
-        if fields_to_update:
-            try:
-                profile.save(update_fields=fields_to_update)
-            except Exception:
-                # Do not fail the request on attribution issues
-                pass
+                if updates:
+                    Profile.objects.filter(pk=profile.pk).update(**updates)
+                    for field, value in updates.items():
+                        setattr(profile, field, value)
+            user.profile = profile
+        except Exception:
+            # Missing profiles and attribution failures must not interrupt the request.
+            pass
