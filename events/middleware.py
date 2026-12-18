@@ -47,8 +47,9 @@ class AnalyticsTrackingMiddleware(MiddlewareMixin):
         if not user or not user.is_authenticated:
             return None
 
-        # Ingest UTM parameters into Profile if present
-        self._ingest_utm_params(request, user)
+        # Admin list filters reuse attribution parameter names.
+        if not request.path_info.startswith('/admin/'):
+            self._ingest_utm_params(request, user)
 
         # Session management
         now = timezone.now()
