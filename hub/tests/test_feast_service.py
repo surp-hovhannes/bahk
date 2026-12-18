@@ -7,6 +7,7 @@ sacredtradition.am.
 from datetime import date, datetime
 from unittest.mock import patch
 
+from armenian_lectionary import MAX_YEAR, MIN_YEAR
 from django.test import TestCase
 
 from hub.models import Church
@@ -163,8 +164,8 @@ class GetFeastForDateTests(TestCase):
         The one surviving ``None``: a fact about the date rather than a fault, so it degrades to
         "nothing to show" instead of raising.
         """
-        self.assertIsNone(get_feast_for_date(date(1999, 1, 1), self.church))
-        self.assertIsNone(get_feast_for_date(date(2100, 1, 1), self.church))
+        self.assertIsNone(get_feast_for_date(date(MIN_YEAR - 1, 12, 31), self.church))
+        self.assertIsNone(get_feast_for_date(date(MAX_YEAR + 1, 1, 1), self.church))
         mock_compute.assert_not_called()
 
     @patch("hub.services.feast_service.armenian_lectionary.compute_armenian_lectionary")

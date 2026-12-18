@@ -128,10 +128,12 @@ class GetDailyReadingsTests(TestCase):
         self.assertTrue(readings)
 
     def test_year_above_range_returns_empty(self):
-        self.assertEqual(get_daily_readings(date(2050, 1, 1), self.church), [])
+        above_range = date(armenian_lectionary.MAX_YEAR + 1, 1, 1)
+        self.assertEqual(get_daily_readings(above_range, self.church), [])
 
     def test_year_below_range_returns_empty(self):
-        self.assertEqual(get_daily_readings(date(1999, 1, 1), self.church), [])
+        below_range = date(armenian_lectionary.MIN_YEAR - 1, 12, 31)
+        self.assertEqual(get_daily_readings(below_range, self.church), [])
 
     def test_unsupported_church_returns_empty(self):
         other = Church.objects.create(name="Some Other Church For Lectionary Test")
