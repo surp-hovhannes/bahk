@@ -52,8 +52,8 @@ openai==3.3.1
 anthropic==1.0.0
 # Bible API
 requests
-# Armenian lectionary (offline daily-readings engine; replaces sacredtradition.am scraping)
-armenian-lectionary>=2.1.0,<3.0.0
+# Stay below 2.2 because it widens the year range (upgrade tracked separately).
+armenian-lectionary>=2.1.0,<2.2.0
 # Linting
 ruff
 timezonefinder==6.5.5
