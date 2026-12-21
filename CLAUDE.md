@@ -146,6 +146,10 @@ Bahk (also known as Fast & Pray) is a Django-based web application for Christian
      date where one is genuinely needed — the `feasts.json` reference matcher in `llm_service`.
      These are keyed on a single **observance** name, not the joined day name; keying them on the
      joined string would silently return no date for every multi-component day.
+     The matcher only gets that far when no `feasts.json` record carries the feast's id: a record's
+     optional `observance_id` is an exact match that skips name scoring and the LLM filter. Tag a
+     record only with an id the engine publishes, and tag every record that belongs to that id —
+     a match returns the tagged records alone.
    - Feast API cache invalidation bumps a **per-church generation** folded into the cache key
      (`hub/cache.py`) rather than deleting per-date keys, which would mean enumerating thousands
      of days. O(1), and correct on every cache backend rather than only where `delete_pattern`

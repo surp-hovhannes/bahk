@@ -173,8 +173,11 @@ def _find_all_matching_feasts(feast) -> list[dict]:
     """
     Search feasts.json for ALL matching feast entries.
 
-    Uses name similarity as primary criterion with optional date boost.
-    This handles both:
+    A reference whose optional ``observance_id`` equals the feast's is the same observance by
+    definition, so those are returned directly, without name matching or the LLM filter.
+
+    Otherwise (the feast has no id, or no reference carries it) uses name similarity as primary
+    criterion with optional date boost. This handles both:
     - Fixed dates with multiple commemorations
     - Moveable feasts that shift year-to-year
 
@@ -182,8 +185,8 @@ def _find_all_matching_feasts(feast) -> list[dict]:
         feast: A Feast model instance
 
     Returns:
-        List of matching feast dictionaries, sorted by score (descending).
-        Returns empty list if no matches found.
+        List of matching feast dictionaries: exact observance-id matches in file order, or
+        else name matches sorted by score (descending). Returns empty list if no matches found.
     """
     # Get the base directory (project root)
     base_dir = settings.BASE_DIR
@@ -199,6 +202,20 @@ def _find_all_matching_feasts(feast) -> list[dict]:
     except (json.JSONDecodeError, IOError) as e:
         logger.error(f"Error reading feasts reference file: {e}")
         return []
+
+    # The id is the identity; names and dates below are only evidence for it. Guarded on the
+    # feast having one, so an id-less feast never "matches" the references that also lack one.
+    if feast.observance_id:
+        id_matches = [
+            entry for entry in feasts_data
+            if entry.get('observance_id') == feast.observance_id
+        ]
+        if id_matches:
+            logger.info(
+                f"Found {len(id_matches)} reference(s) for {feast.name} "
+                f"by observance id {feast.observance_id}"
+            )
+            return id_matches[:MAX_COMMEMORATIONS_IN_CONTEXT]
 
     # Extract feast date components if available (for confidence boost)
     feast_month = None
