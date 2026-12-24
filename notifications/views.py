@@ -146,6 +146,21 @@ class DeviceTokenCreateView(generics.CreateAPIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+
+class DeviceTokenUnregisterView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        token = request.data.get('token') if isinstance(request.data, dict) else None
+        if not isinstance(token, str) or not token.strip():
+            return Response({'error': 'A token string is required'}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Keep ownership in the UPDATE predicate so a delayed logout cannot detach a new owner.
+        DeviceToken.objects.filter(user=request.user, token=token, is_active=True).update(is_active=False)
+        logger.info('Device unregister requested: %s', _device_token_log_id(token))
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class TestPushNotificationView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 

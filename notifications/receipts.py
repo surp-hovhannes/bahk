@@ -107,12 +107,13 @@ return 1
 """
 
 
-def ledger_entry(ticket, device_pk, telemetry):
+def ledger_entry(ticket, device_pk, telemetry, *, sent_at=None):
     """Map an accepted ticket; telemetry only adds correlation, cleanup runs without it."""
     ticket_id = _ticket_field(ticket, 'id')
     if not enabled() or _ticket_field(ticket, 'status') != 'ok' or not _valid_ticket_id(ticket_id):
         return None
-    sent_at = _now()
+    if sent_at is None:
+        sent_at = _now()
     return ticket_id, {
         'device_pk': device_pk, 'sent_at': sent_at, 'expires_at': sent_at + TTL,
         'notif_id': telemetry['notif_id'] if telemetry else None,

@@ -11,6 +11,71 @@ from ..utils import send_push_notification
 from tests.fixtures.test_data import TestDataFactory
 
 class DeviceTokenTests(APITestCase):
+    def unregister(self, token):
+        return self.client.post('/api/notifications/unregister-device-token/', {'token': token}, format='json')
+
+    def test_unregister_requires_authentication_and_a_string(self):
+        for body in ({}, {'token': None}, {'token': 123}, {'token': []}, {'token': ' '}, ['token']):
+            with self.subTest(body=body):
+                response = self.client.post('/api/notifications/unregister-device-token/', body, format='json')
+                self.assertEqual(response.status_code, 400)
+        self.client.force_authenticate(user=None)
+        self.assertEqual(self.unregister(self.valid_token_data['token']).status_code, 401)
+
+    def test_unregister_is_idempotent_and_registration_reactivates_same_row(self):
+        device = DeviceToken.objects.create(user=self.user, **self.valid_token_data)
+        with self.assertLogs('notifications.views', level='INFO') as logs:
+            for token in (device.token, device.token, 'ExponentPushToken[unknown]'):
+                response = self.unregister(token)
+                self.assertEqual((response.status_code, response.content), (204, b''))
+                device.refresh_from_db()
+                self.assertFalse(device.is_active)
+        self.assertNotIn(device.token, str(logs.output))
+        self.assertIn(_device_token_log_id(device.token), str(logs.output))
+        response = self.client.post('/api/notifications/register-device-token/', self.valid_token_data, format='json')
+        self.assertEqual(response.status_code, 200)
+        device.refresh_from_db()
+        self.assertTrue(device.is_active)
+
+    def test_previous_owner_cannot_unregister_after_account_switch(self):
+        device = DeviceToken.objects.create(user=self.user, **self.valid_token_data)
+        self.client.force_authenticate(user=self.user2)
+        response = self.client.post('/api/notifications/register-device-token/', self.valid_token_data, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.client.force_authenticate(user=self.user)
+        response = self.unregister(device.token)
+        self.assertEqual((response.status_code, response.content), (204, b''))
+        device.refresh_from_db()
+        self.assertTrue(device.is_active)
+        self.assertEqual(device.user, self.user2)
+
+    @patch('notifications.utils.PushClient')
+    def test_queued_sends_resolve_active_devices_after_logout(self, client):
+        device = DeviceToken.objects.create(user=self.user, **self.valid_token_data)
+        queued = [
+            send_push_notification_to_users_task.s('body', user_ids=[self.user.pk]),
+            send_push_notification_to_users_task.s('body', device_token_ids=[device.pk]),
+        ]
+        self.assertEqual(self.unregister(device.token).status_code, 204)
+        for task in queued:
+            task()
+        client.return_value.publish.assert_not_called()
+
+    @patch('notifications.utils.PushClient')
+    def test_in_flight_rejection_does_not_disable_new_owner(self, client):
+        device = DeviceToken.objects.create(user=self.user, **self.valid_token_data)
+
+        def switch_accounts(message):
+            DeviceToken.objects.filter(pk=device.pk).update(user=self.user2)
+            return {'status': 'error', 'details': {'error': 'DeviceNotRegistered'}}
+
+        client.return_value.publish.side_effect = switch_accounts
+        send_push_notification('body', users=[self.user.pk])
+        client.return_value.publish.assert_called_once()
+        device.refresh_from_db()
+        self.assertEqual(device.user, self.user2)
+        self.assertTrue(device.is_active)
+
     def setUp(self):
         # Create test users using TestDataFactory
         self.user = TestDataFactory.create_user(

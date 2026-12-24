@@ -31,12 +31,12 @@ def _device_token_log_id(token_value):
     return hashlib.sha256(token_value.encode('utf-8')).hexdigest()[:12]
 
 
-def _deactivate_dead_token(token, result):
+def _deactivate_dead_token(device, result):
     """Share reversible dead-device handling for returned tickets and exceptions."""
     with transaction.atomic():
-        DeviceToken.objects.filter(token=token).update(is_active=False)
+        DeviceToken.objects.filter(pk=device.pk, user_id=device.user_id, token=device.token).update(is_active=False)
     result['failed'] += 1
-    token_id = _device_token_log_id(token)
+    token_id = _device_token_log_id(device.token)
     result['invalid_tokens'].append(token_id)
     logger.warning("Device not registered: %s", token_id)
 
@@ -268,7 +268,7 @@ def send_push_notification(
         # Initialize Expo client
         client = PushClient(timeout=10)
         # receipts imports this module's helpers, so import it lazily.
-        from .receipts import ledger_entry, remember_tickets
+        from .receipts import _now, ledger_entry, remember_tickets
 
         # Validate data parameter
         if data and not isinstance(data, dict):
@@ -306,6 +306,8 @@ def send_push_notification(
             payload, telemetry = data, None
             ticket = None
             error = None
+            # A registration during the provider call must outrank its eventual receipt.
+            sent_at = _now()
             accepted = False
             try:
                 if recovery['backed_off'] and not _still_eligible(device, notification_type):
@@ -336,7 +338,7 @@ def send_push_notification(
                     _ticket_field(ticket, 'status') == 'error'
                     and _expo_error_code(_ticket_field(ticket, 'details')) == 'DeviceNotRegistered'
                 ):
-                    _deactivate_dead_token(token, result)
+                    _deactivate_dead_token(device, result)
                     continue
 
                 # Acceptance survives local bookkeeping failure. A savepoint
@@ -352,7 +354,7 @@ def send_push_notification(
                 if telemetry is not None:
                     telemetry.update(outcome="provider_rejected", error_code="DeviceNotRegistered")
                 try:
-                    _deactivate_dead_token(token, result)
+                    _deactivate_dead_token(device, result)
                 except Exception as cleanup_error:
                     result['failed'] += 1
                     if len(result['errors']) < TRANSPORT_ERROR_LIMIT:
@@ -371,7 +373,7 @@ def send_push_notification(
                 if len(result['errors']) < TRANSPORT_ERROR_LIMIT:
                     result['errors'].append(type(e).__name__)
             finally:
-                entry = ledger_entry(ticket, device.pk, telemetry)
+                entry = ledger_entry(ticket, device.pk, telemetry, sent_at=sent_at)
                 if entry is not None:
                     ledger_entries.append(entry)
                 if telemetry is not None:

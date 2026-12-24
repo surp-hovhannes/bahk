@@ -162,6 +162,21 @@ class ReceiptTests(BaseTestCase):
         self.device.refresh_from_db()
         self.assertFalse(self.device.is_active)
 
+    @patch('notifications.utils.PushClient')
+    def test_registration_during_publish_outranks_late_receipt(self, client):
+        def publish(message):
+            with patch('notifications.receipts._now', return_value=99999):
+                note_registration(self.device.pk)
+            return {'status': 'ok', 'id': 'ticket'}
+
+        client.return_value.publish.side_effect = publish
+        with patch('notifications.receipts._now', side_effect=[99998, 100000]):
+            send_push_notification('body', device_token_ids=[self.device.pk])
+        [(mapping, _)] = self.enqueued()
+        _apply_receipt(mapping, 'ticket', {'status': 'error', 'details': {'error': 'DeviceNotRegistered'}})
+        self.device.refresh_from_db()
+        self.assertTrue(self.device.is_active)
+
     def test_reregistering_existing_token_marks_registration(self):
         api = APIClient()
         api.force_authenticate(self.user)
