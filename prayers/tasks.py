@@ -556,7 +556,7 @@ def check_expired_prayer_requests_task():
             if completed:
                 count += 1
                 send_push_notification_to_users_task.delay(
-                    message=PRAYER_REQUEST_COMPLETED_MESSAGE.replace("{title}", str(prayer_request.title), 1),
+                    message=PRAYER_REQUEST_COMPLETED_MESSAGE,
                     data={"screen": f"prayer-request/{prayer_request.id}"},
                     user_ids=[prayer_request.requester_id],
                     **telemetry_task_kwargs('prayer_request_completed'),

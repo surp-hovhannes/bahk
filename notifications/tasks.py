@@ -944,7 +944,7 @@ def send_prayer_acceptance_nudge_task():
     Remind users who accepted a prayer request but haven't logged a prayer for it
     in the last 2 days.
 
-    - 1 overdue request  → message names it, deep links to prayer-request/{id}
+    - 1 overdue request  → generic message, deep links to prayer-request/{id}
     - 2+ overdue requests → grouped message, deep links to prayer-requests screen
 
     Deduplication: one nudge per user per day via a 24-hour Redis cache key.
@@ -957,7 +957,9 @@ def send_prayer_acceptance_nudge_task():
     _PRAYER_NUDGE_TTL = 24 * 60 * 60  # 24 hours
     _PRAYER_NUDGE_WINDOW_DAYS = 2
 
-    two_days_ago = timezone.now().date() - timedelta(days=_PRAYER_NUDGE_WINDOW_DAYS)
+    # accepted_at__date uses the project timezone. Prayer logs are date-only
+    # UTC labels, so compare them directly against the same inclusive cutoff.
+    two_days_ago = timezone.localdate() - timedelta(days=_PRAYER_NUDGE_WINDOW_DAYS)
 
     active_requests = PrayerRequest.objects.get_active_approved()
 
@@ -997,7 +999,7 @@ def send_prayer_acceptance_nudge_task():
         count = len(requests)
         if count == 1:
             pr = requests[0]
-            message = PRAYER_NUDGE_SINGLE_MESSAGE.replace('{title}', str(pr.title), 1)
+            message = PRAYER_NUDGE_SINGLE_MESSAGE
             data = {'screen': f'prayer-request/{pr.id}'}
         else:
             message = PRAYER_NUDGE_MULTIPLE_MESSAGE.format(count=count)

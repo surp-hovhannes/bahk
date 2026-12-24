@@ -5,6 +5,7 @@ from django.utils.translation import activate, get_language_from_request
 from rest_framework import generics
 from rest_framework.permissions import AllowAny
 
+from notifications.constants import PRAYER_REQUEST_THANKS_MESSAGE
 from notifications.tasks import send_push_notification_to_users_task
 from notifications.utils import telemetry_task_kwargs
 from prayers.models import Prayer, PrayerSet
@@ -679,9 +680,8 @@ class PrayerRequestViewSet(viewsets.ModelViewSet):
             )
 
         # Send push notifications to recipients (don't expose prayer request title in push data)
-        notification_message = f'🙏 Thank you from {sender_name}: "{message}"'
         send_push_notification_to_users_task.delay(
-            message=notification_message,
+            message=PRAYER_REQUEST_THANKS_MESSAGE,
             data={
                 'screen': f'prayer-request/{prayer_request.id}',
                 'prayer_request_id': prayer_request.id,
