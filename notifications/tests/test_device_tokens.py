@@ -15,7 +15,7 @@ class DeviceTokenTests(APITestCase):
         return self.client.post('/api/notifications/unregister-device-token/', {'token': token}, format='json')
 
     def test_unregister_requires_authentication_and_a_string(self):
-        for body in ({}, {'token': None}, {'token': 123}, {'token': []}, {'token': ' '}, ['token']):
+        for body in ({}, {'token': None}, {'token': 123}, {'token': []}, {'token': ' '}, {'token': 'a\x00b'}, ['token']):
             with self.subTest(body=body):
                 response = self.client.post('/api/notifications/unregister-device-token/', body, format='json')
                 self.assertEqual(response.status_code, 400)

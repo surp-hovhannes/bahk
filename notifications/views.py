@@ -154,9 +154,10 @@ class DeviceTokenUnregisterView(APIView):
 
     def post(self, request):
         token = request.data.get('token') if isinstance(request.data, dict) else None
-        token = token.strip() if isinstance(token, str) else None
-        if not token:
+        if not isinstance(token, str):
             return Response({'error': 'A token string is required'}, status=status.HTTP_400_BAD_REQUEST)
+
+        token = serializers.CharField().run_validation(token)
 
         # Keep ownership in the UPDATE predicate so a delayed logout cannot detach a new owner.
         DeviceToken.objects.filter(user=request.user, token=token, is_active=True).update(is_active=False)
