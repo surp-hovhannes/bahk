@@ -957,9 +957,11 @@ def send_prayer_acceptance_nudge_task():
     _PRAYER_NUDGE_TTL = 24 * 60 * 60  # 24 hours
     _PRAYER_NUDGE_WINDOW_DAYS = 2
 
-    # accepted_at__date uses the project timezone. Prayer logs are date-only
-    # UTC labels, so compare them directly against the same inclusive cutoff.
-    two_days_ago = timezone.localdate() - timedelta(days=_PRAYER_NUDGE_WINDOW_DAYS)
+    # Django converts accepted_at to local time, but mark_prayed stores UTC dates.
+    now = timezone.now()
+    window = timedelta(days=_PRAYER_NUDGE_WINDOW_DAYS)
+    acceptance_cutoff = timezone.localdate(now) - window
+    prayer_cutoff = now.date() - window
 
     active_requests = PrayerRequest.objects.get_active_approved()
 
@@ -967,7 +969,7 @@ def send_prayer_acceptance_nudge_task():
     recent_prayer = PrayerRequestPrayerLog.objects.filter(
         prayer_request=OuterRef('prayer_request'),
         user=OuterRef('user'),
-        prayed_on_date__gte=two_days_ago,
+        prayed_on_date__gte=prayer_cutoff,
     )
 
     # Acceptances for active requests where the user hasn't prayed recently.
@@ -978,7 +980,7 @@ def send_prayer_acceptance_nudge_task():
             prayer_request__in=active_requests,
             counts_for_milestones=True,
             user__is_active=True,
-            accepted_at__date__lte=two_days_ago,
+            accepted_at__date__lte=acceptance_cutoff,
         )
         .annotate(recently_prayed=Exists(recent_prayer))
         .filter(recently_prayed=False)

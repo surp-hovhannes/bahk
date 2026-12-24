@@ -52,7 +52,7 @@ class PrayerPushTests(APITestCase):
         self.assertEqual(thanks.description, message)
 
     @patch('notifications.tasks.send_push_notification_to_users_task.delay')
-    def test_evening_nudge_respects_pacific_acceptance_and_prayer_cutoffs(self, delay):
+    def test_evening_nudge_respects_pacific_acceptance_and_utc_prayer_cutoffs(self, delay):
         key = f'bahk:prayer_nudge:{self.recipient.pk}'
         self.addCleanup(cache.delete, key)
         for month in (1, 7):
@@ -67,14 +67,17 @@ class PrayerPushTests(APITestCase):
                 delay.assert_not_called()
 
                 acceptance.update(accepted_at=evening - timedelta(days=2))
+                utc_today = evening.astimezone(timezone.utc).date()
                 log = PrayerRequestPrayerLog.objects.create(
-                    prayer_request=self.request, user=self.recipient, prayed_on_date=evening.date() - timedelta(days=2),
+                    prayer_request=self.request, user=self.recipient, prayed_on_date=utc_today - timedelta(days=2),
                 )
                 send_prayer_acceptance_nudge_task()
                 delay.assert_not_called()
-                log.delete()
+                log.prayed_on_date = utc_today - timedelta(days=3)
+                log.save(update_fields=['prayed_on_date'])
                 send_prayer_acceptance_nudge_task()
                 delay.assert_called_once()
                 self.assertEqual(delay.call_args.kwargs['message'],
                                  'A prayer request you accepted is waiting for your prayer today.')
                 self.assertEqual(delay.call_args.kwargs['data'], {'screen': self.screen})
+                log.delete()
