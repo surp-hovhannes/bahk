@@ -112,7 +112,6 @@ def _publish_with_recovery(client, message, result, eligible, recovery):
             if (failure['classification'] != 'transient_reject'
                     or recovery['circuit_open'] or attempt == len(PUSH_RETRY_DELAYS)):
                 raise
-            recovery['backed_off'] = True
             time.sleep(PUSH_RETRY_DELAYS[attempt])
             # Consent or token activity can change during backoff.
             if not eligible():
@@ -302,7 +301,7 @@ def send_push_notification(
         telemetry_rows = []
         ledger_entries = []
 
-        recovery = {'backed_off': False, 'transient_rejections': 0, 'circuit_open': False}
+        recovery = {'transient_rejections': 0, 'circuit_open': False}
 
         # Send notifications
         for device in tokens:
@@ -313,7 +312,7 @@ def send_push_notification(
             sent_at = None
             accepted = False
             try:
-                if recovery['backed_off'] and not _still_eligible(device, notification_type):
+                if not _still_eligible(device, notification_type):
                     result['skipped'] += 1
                     continue
                 if event_type is not None:
