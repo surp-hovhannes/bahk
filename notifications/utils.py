@@ -84,9 +84,13 @@ def _transport_failure(error):
 
 
 def _publish_with_recovery(client, message, result, eligible, recovery):
+    from .receipts import _now
+
     for attempt in range(len(PUSH_RETRY_DELAYS) + 1):
+        # Registrations during backoff predate this attempt. Those during publish outrank it.
+        sent_at = _now()
         try:
-            return client.publish(message)
+            return client.publish(message), sent_at
         except Exception as error:
             if isinstance(error, DeviceNotRegisteredError) or getattr(error, 'push_response', None) is not None:
                 raise
@@ -112,7 +116,7 @@ def _publish_with_recovery(client, message, result, eligible, recovery):
             time.sleep(PUSH_RETRY_DELAYS[attempt])
             # Consent or token activity can change during backoff.
             if not eligible():
-                return _SKIP_SEND
+                return _SKIP_SEND, None
 
 
 def _still_eligible(device, notification_type):
@@ -268,7 +272,7 @@ def send_push_notification(
         # Initialize Expo client
         client = PushClient(timeout=10)
         # receipts imports this module's helpers, so import it lazily.
-        from .receipts import _now, ledger_entry, remember_tickets
+        from .receipts import ledger_entry, remember_tickets
 
         # Validate data parameter
         if data and not isinstance(data, dict):
@@ -306,8 +310,7 @@ def send_push_notification(
             payload, telemetry = data, None
             ticket = None
             error = None
-            # A registration during the provider call must outrank its eventual receipt.
-            sent_at = _now()
+            sent_at = None
             accepted = False
             try:
                 if recovery['backed_off'] and not _still_eligible(device, notification_type):
@@ -318,7 +321,7 @@ def send_push_notification(
                         payload, telemetry = _prepare_telemetry(data, message, kind, destination, device)
                     except Exception:
                         logger.warning('Push telemetry preparation skipped')
-                ticket = _publish_with_recovery(
+                ticket, sent_at = _publish_with_recovery(
                     client, PushMessage(
                         to=token,
                         body=message,
