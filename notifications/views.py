@@ -73,6 +73,8 @@ class DeviceTokenCreateView(generics.CreateAPIView):
 
     def create(self, request, *args, **kwargs):
         token_value = request.data.get('token')
+        if isinstance(token_value, str):
+            token_value = token_value.strip()
         logger.info(
             'Received device token registration request',
             extra={
@@ -152,7 +154,8 @@ class DeviceTokenUnregisterView(APIView):
 
     def post(self, request):
         token = request.data.get('token') if isinstance(request.data, dict) else None
-        if not isinstance(token, str) or not token.strip():
+        token = token.strip() if isinstance(token, str) else None
+        if not token:
             return Response({'error': 'A token string is required'}, status=status.HTTP_400_BAD_REQUEST)
 
         # Keep ownership in the UPDATE predicate so a delayed logout cannot detach a new owner.

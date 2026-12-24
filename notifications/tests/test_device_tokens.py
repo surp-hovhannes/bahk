@@ -37,6 +37,23 @@ class DeviceTokenTests(APITestCase):
         device.refresh_from_db()
         self.assertTrue(device.is_active)
 
+    def test_padded_token_matches_registration_and_log_id(self):
+        token = self.valid_token_data['token']
+        padded = f'  {token}\n'
+        data = dict(self.valid_token_data, token=padded)
+        url = '/api/notifications/register-device-token/'
+        self.assertEqual(self.client.post(url, data, format='json').status_code, 201)
+        device = DeviceToken.objects.get(token=token)
+        with self.assertLogs('notifications.views', level='INFO') as logs:
+            self.assertEqual(self.unregister(padded).status_code, 204)
+        device.refresh_from_db()
+        self.assertFalse(device.is_active)
+        self.assertIn(_device_token_log_id(token), str(logs.output))
+        self.assertNotIn(token, str(logs.output))
+        self.assertEqual(self.client.post(url, data, format='json').status_code, 200)
+        device.refresh_from_db()
+        self.assertTrue(device.is_active)
+
     def test_previous_owner_cannot_unregister_after_account_switch(self):
         device = DeviceToken.objects.create(user=self.user, **self.valid_token_data)
         self.client.force_authenticate(user=self.user2)
