@@ -491,6 +491,10 @@ def get_target_users(promo):
     
     return users
 
+def _fast_push_data(fast):
+    return {"screen": f"fast/{fast.id}", "fast_id": fast.id, "fast_name": fast.name}
+
+
 @shared_task
 def send_upcoming_fast_push_notification_task():
     tomorrow = timezone.now().date() + timedelta(days=2)
@@ -520,10 +524,7 @@ def send_upcoming_fast_push_notification_task():
             users_to_notify = users_to_notify.filter(profile__include_weekly_fasts_in_notifications=True)
 
         message = UPCOMING_FAST_MESSAGE.replace('{fast_name}', str(upcoming_fast_to_display.name), 1)
-        data = {
-            "fast_id": upcoming_fast_to_display.id,
-            "fast_name": upcoming_fast_to_display.name,
-        }
+        data = _fast_push_data(upcoming_fast_to_display)
 
         if len(users_to_notify) > 0:
             send_push_notification_task.delay(
@@ -562,16 +563,9 @@ def send_ongoing_fast_push_notification_task():
             ).replace(
                 '{devotional_title}', str(today_devotional.video.title), 1
             )
-            data = {
-                "fast_id": ongoing_fast_to_display.id,
-                "fast_name": ongoing_fast_to_display.name
-            }
         else:
             message = ONGOING_FAST_MESSAGE.replace('{fast_name}', str(ongoing_fast_to_display.name), 1)
-            data = {
-                "fast_id": ongoing_fast_to_display.id,
-                "fast_name": ongoing_fast_to_display.name,
-            }
+        data = _fast_push_data(ongoing_fast_to_display)
 
         if len(users_to_notify) > 0:
             send_push_notification_task.delay(
@@ -607,10 +601,7 @@ def send_daily_fast_push_notification_task():
 
     # send push notification to each user
     message = DAILY_FAST_MESSAGE.replace('{fast_name}', str(today_fast.name), 1)
-    data = {
-        "fast_id": today_fast.id,
-        "fast_name": today_fast.name,
-    }
+    data = _fast_push_data(today_fast)
 
     if len(users_to_notify) > 0:
         send_push_notification_task.delay(
@@ -666,8 +657,7 @@ def send_culmination_feast_push_notification_task():
         
         # Prepare notification data
         data = {
-            "fast_id": fast.id,
-            "fast_name": fast.name,
+            **_fast_push_data(fast),
             "culmination_feast": fast.culmination_feast or "",
         }
         
