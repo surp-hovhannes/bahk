@@ -318,10 +318,19 @@ class SendTelemetryTests(BaseTestCase):
     def production_notification_calls(self, source, path):
         names = {'send_push_notification', 'send_push_notification_task', 'send_push_notification_to_users_task'}
         calls = []
-        for node in ast.walk(ast.parse(source)):
+        tree = ast.parse(source)
+        fast_queue_calls = {
+            call for fn in tree.body if isinstance(fn, ast.FunctionDef) and fn.name == '_queue_fast_pushes'
+            for call in ast.walk(fn) if isinstance(call, ast.Call)
+        }
+        for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
             func = node.func
+            if isinstance(func, ast.Name) and func.id == '_queue_fast_pushes':
+                self.assertIsInstance(node.args[0], ast.Constant)
+                self.assertIn(node.args[0].value, NOTIFICATION_KINDS)
+                continue
             queued = isinstance(func, ast.Attribute) and func.attr in {'delay', 'apply_async'}
             if queued:
                 func = func.value
@@ -332,6 +341,11 @@ class SendTelemetryTests(BaseTestCase):
                     any(kw.arg == 'kind' for kw in node.keywords),
                     f'{path}:{node.lineno}: queued kinds must use telemetry_task_kwargs',
                 )
+            if node in fast_queue_calls:
+                self.assertEqual(path.name, 'tasks.py')
+                self.assertEqual(ast.unparse(node.func), 'send_push_notification_task.delay')
+                self.assertEqual(ast.unparse(node.args[3]), 'notification_type')
+                continue
             calls.append((path, node))
         return calls
 
