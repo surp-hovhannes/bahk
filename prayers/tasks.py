@@ -539,7 +539,7 @@ def check_expired_prayer_requests_task():
 
     Runs frequently via Celery beat to minimize delay between expiration and completion.
     """
-    from notifications.tasks import send_push_notification_to_users_task
+    from notifications.tasks import send_push_notification_task
     from notifications.constants import PRAYER_REQUEST_COMPLETED_MESSAGE
 
     now = timezone.now()
@@ -555,10 +555,11 @@ def check_expired_prayer_requests_task():
             _, completed = prayer_request.complete_if_expired_with_side_effects()
             if completed:
                 count += 1
-                send_push_notification_to_users_task.delay(
+                send_push_notification_task.delay(
                     message=PRAYER_REQUEST_COMPLETED_MESSAGE,
                     data={"screen": f"prayer-request/{prayer_request.id}"},
                     user_ids=[prayer_request.requester_id],
+                    notification_type='prayer_updates',
                     **telemetry_task_kwargs('prayer_request_completed'),
                 )
         except Exception:

@@ -172,6 +172,7 @@ class TestPushNotificationView(APIView):
         send_push_notification_task.delay(
             message="Test notification",
             user_ids=[request.user.id],
+            notification_type='manual',
             **telemetry_task_kwargs('test'),
         )
         return Response({"message": "Test notification sent"}, status=status.HTTP_200_OK)

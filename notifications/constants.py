@@ -1,4 +1,7 @@
 NOTIFICATION_TYPE_FILTERS = {
+    'encouragement': 'receive_encouragement_push_notifications',
+    'prayer_nudge': 'receive_prayer_nudge_push_notifications',
+    'prayer_updates': 'receive_prayer_updates_push_notifications',
     'upcoming_fast': 'receive_upcoming_fast_push_notifications',
     'ongoing_fast': 'receive_ongoing_fast_push_notifications',
     'culmination_feast': 'receive_ongoing_fast_push_notifications',

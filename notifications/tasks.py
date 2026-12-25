@@ -139,7 +139,7 @@ def send_push_notification_task(message, data=None, user_ids=None, notification_
         message (str): The notification message.
         data (dict, optional): Additional data payload.
         user_ids (list, optional): List of user IDs to send to.
-        notification_type (str, optional): Notification type for preference filtering.
+        notification_type (str): Registered preference type or 'manual'.
     """
     from django.contrib.auth import get_user_model
     User = get_user_model()
@@ -173,7 +173,7 @@ def send_push_notification_task(message, data=None, user_ids=None, notification_
 @shared_task
 def send_push_notification_to_users_task(message, data=None, user_ids=None, device_token_ids=None, *, kind="unclassified"):
     """
-    Send push notifications to a list of users or device tokens in chunks of 100.
+    Send manual pushes to selected device tokens in chunks of 100.
 
     This task is used by the admin interface when sending to more than 100
     device tokens so that the HTTP request does not time out.
@@ -181,12 +181,11 @@ def send_push_notification_to_users_task(message, data=None, user_ids=None, devi
     Args:
         message (str): The notification message to send.
         data (dict, optional): Additional data payload.
-        user_ids (list): List of user IDs to send notifications to.
+        user_ids (list): Legacy untyped jobs are accepted but suppressed.
         device_token_ids (list): List of DeviceToken IDs to send notifications to.
     """
-    target_ids = device_token_ids or user_ids
-    if not target_ids:
-        logger.warning("send_push_notification_to_users_task called with no target ids")
+    if not device_token_ids:
+        logger.error("Push suppressed because legacy user jobs lack a notification type")
         return
 
     chunk_size = 100
@@ -196,13 +195,12 @@ def send_push_notification_to_users_task(message, data=None, user_ids=None, devi
     total_skipped = 0
     circuit_open = False
 
-    for i in range(0, len(target_ids), chunk_size):
-        chunk = target_ids[i:i + chunk_size]
+    for i in range(0, len(device_token_ids), chunk_size):
         result = send_push_notification(
             message=message,
             data=data,
-            users=None if device_token_ids else chunk,
-            device_token_ids=chunk if device_token_ids else None,
+            notification_type='manual',
+            device_token_ids=device_token_ids[i:i + chunk_size],
             kind=kind,
         )
         total_sent += result['sent']
@@ -213,7 +211,7 @@ def send_push_notification_to_users_task(message, data=None, user_ids=None, devi
 
     logger.info(
         "Chunked push notification complete: sent=%d, failed=%d, invalid_tokens=%d, total_targets=%d, skipped=%d, circuit_open=%s",
-        total_sent, total_failed, total_invalid, len(target_ids), total_skipped, circuit_open
+        total_sent, total_failed, total_invalid, len(device_token_ids), total_skipped, circuit_open
     )
 
 @shared_task
@@ -753,6 +751,7 @@ def send_fast_nonjoin_nudge_task():
 
         non_joiners = User.objects.filter(
             profile__church=fast.church,
+            profile__receive_encouragement_push_notifications=True,
             is_active=True,
         ).exclude(profile__fasts=fast)
 
@@ -765,10 +764,11 @@ def send_fast_nonjoin_nudge_task():
         ).replace(
             '{fast_name}', str(fast.name), 1,
         )
-        send_push_notification_to_users_task.delay(
+        send_push_notification_task.delay(
             message=message,
             data={'screen': f'fast/{fast.id}'},
             user_ids=user_ids,
+            notification_type='encouragement',
             **telemetry_task_kwargs('nudge_nonjoin'),
         )
         logger.info(
@@ -811,6 +811,7 @@ def send_inactive_fast_member_nudge_task():
         inactive_joined = list(
             User.objects.filter(
                 profile__fasts=fast,
+                profile__receive_encouragement_push_notifications=True,
                 is_active=True,
             ).exclude(id__in=recently_active_ids).values_list('id', flat=True)
         )
@@ -825,10 +826,11 @@ def send_inactive_fast_member_nudge_task():
         if not eligible_ids:
             continue
 
-        send_push_notification_to_users_task.delay(
+        send_push_notification_task.delay(
             message=INACTIVE_FAST_MEMBER_MESSAGE.replace('{fast_name}', str(fast.name), 1),
             data={'screen': f'fast/{fast.id}'},
             user_ids=eligible_ids,
+            notification_type='encouragement',
             **telemetry_task_kwargs('nudge_inactive'),
         )
         cache.set_many({cache_keys[uid]: True for uid in eligible_ids}, timeout=_REENGAGEMENT_TTL)
@@ -861,7 +863,7 @@ def send_activity_feed_nudge_task():
     )
 
     users_with_enough_unread = (
-        User.objects.filter(is_active=True)
+        User.objects.filter(is_active=True, profile__receive_encouragement_push_notifications=True)
         .annotate(
             unread_count=Count(
                 'activity_feed_items',
@@ -878,10 +880,11 @@ def send_activity_feed_nudge_task():
         if cache.get(cache_key):
             continue
 
-        send_push_notification_to_users_task.delay(
+        send_push_notification_task.delay(
             message=ACTIVITY_FEED_NUDGE_MESSAGE.format(count=user.unread_count),
             data={'screen': 'activity'},
             user_ids=[user.id],
+            notification_type='encouragement',
             **telemetry_task_kwargs('nudge_activity_feed'),
         )
         cache.set(cache_key, True, timeout=_REENGAGEMENT_TTL)
@@ -932,6 +935,7 @@ def send_prayer_acceptance_nudge_task():
             prayer_request__in=active_requests,
             counts_for_milestones=True,
             user__is_active=True,
+            user__profile__receive_prayer_nudge_push_notifications=True,
             accepted_at__date__lte=acceptance_cutoff,
         )
         .annotate(recently_prayed=Exists(recent_prayer))
@@ -959,10 +963,11 @@ def send_prayer_acceptance_nudge_task():
             message = PRAYER_NUDGE_MULTIPLE_MESSAGE.format(count=count)
             data = {'screen': 'prayer-requests'}
 
-        send_push_notification_to_users_task.delay(
+        send_push_notification_task.delay(
             message=message,
             data=data,
             user_ids=[user_id],
+            notification_type='prayer_nudge',
             **telemetry_task_kwargs('nudge_prayer_acceptance'),
         )
         cache.set(cache_key, True, timeout=_PRAYER_NUDGE_TTL)

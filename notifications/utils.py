@@ -226,8 +226,7 @@ def send_push_notification(
         message (str): The notification message to send
         data (dict, optional): Additional data to send with the notification
         users (list, optional): List of specific users to send to. If None, sends to all registered users.
-        notification_type (str, optional): Type of notification. If not specified, will send to all users regardless of
-            preferences. Defaults to None. Other options: ('upcoming_fast', 'ongoing_fast', 'daily_fast', 'weekly_fast')
+        notification_type (str): A registered preference type or 'manual' for staff and test sends.
         device_token_ids (list, optional): List of specific DeviceToken IDs to send to.
         kind (str, optional): Telemetry kind; independent of preference filtering.
     
@@ -245,6 +244,14 @@ def send_push_notification(
         'errors': [],
         'transport_errors': []
     }
+
+    if not isinstance(notification_type, str) or (
+        notification_type != 'manual' and notification_type not in NOTIFICATION_TYPE_FILTERS
+    ):
+        error = "Push suppressed due to missing or unknown notification type"
+        logger.error(error)
+        result['errors'].append(error)
+        return result
 
     try:
         logger.info("Starting push notification")
@@ -406,4 +413,4 @@ def send_push_notification(
     except Exception as exc:
         logger.error('Unexpected push send failure: %s', type(exc).__name__)
         result['errors'].append(type(exc).__name__)
-        return result 
+        return result

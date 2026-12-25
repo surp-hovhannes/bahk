@@ -410,7 +410,7 @@ def track_fast_participant_milestone(fast, participant_count, milestone_type="pa
             # Send push to all joined users for milestones of 100+
             if milestone_hit >= 100:
                 from django.contrib.auth import get_user_model
-                from notifications.tasks import send_push_notification_to_users_task
+                from notifications.tasks import send_push_notification_task
                 from notifications.constants import FAST_PARTICIPANT_MILESTONE_MESSAGE
                 User = get_user_model()
                 user_ids = list(
@@ -421,10 +421,11 @@ def track_fast_participant_milestone(fast, participant_count, milestone_type="pa
                         count=milestone_hit,
                         fast_name=fast.name,
                     )
-                    send_push_notification_to_users_task.delay(
+                    send_push_notification_task.delay(
                         message=message,
                         data={'screen': f'fast/{fast.id}'},
                         user_ids=user_ids,
+                        notification_type='encouragement',
                         **telemetry_task_kwargs('fast_milestone'),
                     )
                     logger.info(
