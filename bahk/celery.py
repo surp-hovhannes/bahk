@@ -143,9 +143,13 @@ app.conf.beat_schedule = {
             }
         }
     },
+    'maintain-push-deliveries': {
+        'task': 'notifications.tasks.maintain_push_deliveries_task',
+        'schedule': crontab(minute='*/15'),
+    },
     'send-culmination-feast-notifications-daily': {
         'task': 'notifications.tasks.send_culmination_feast_push_notification_task',
-        'schedule': crontab(hour=8, minute=30),  # 8:30 AM daily
+        'schedule': crontab(minute='*/15'),
         # Add Sentry Cron metadata
         'options': {
             'sentry': {
@@ -185,7 +189,7 @@ app.conf.beat_schedule = {
     },
     'send-weekly-prayer-request-notifications': {
         'task': 'notifications.tasks.send_weekly_prayer_request_push_notification_task',
-        'schedule': crontab(day_of_week='sunday', hour=18, minute=0),  # Sunday 6:00 PM
+        'schedule': crontab(minute='*/15'),
         'options': {
             'sentry': {
                 'monitor_slug': 'weekly-prayer-request-notifications',
@@ -221,7 +225,7 @@ app.conf.beat_schedule = {
     },
     'send-prayer-acceptance-nudge-daily': {
         'task': 'notifications.tasks.send_prayer_acceptance_nudge_task',
-        'schedule': crontab(hour=19, minute=0),  # 7 PM daily
+        'schedule': crontab(minute='*/15'),
         'options': {
             'sentry': {
                 'monitor_slug': 'daily-prayer-acceptance-nudge',
