@@ -528,3 +528,13 @@ class TransportTests(BaseTestCase):
                              'Notifications queued for background sending to 101 devices (1 users). '
                              'Delivery is not confirmed. Do not send again before checking with support; '
                              'some devices may receive duplicates.')
+
+    def test_mid_batch_feast_preference_revocation(self):
+        from hub.models import Profile
+        profile = Profile.objects.create(user=self.user, receive_ongoing_fast_push_notifications=True)
+
+        def revoke(_token):
+            profile.receive_ongoing_fast_push_notifications = False
+            profile.save()
+
+        self.assert_mid_batch_skip(revoke, notification_type='culmination_feast')
