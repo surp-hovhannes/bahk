@@ -3,7 +3,6 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
-from django.test import SimpleTestCase
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
@@ -159,32 +158,3 @@ class PushSwitchTests(APITestCase):
                                                'transport_errors', 'transport_errors_omitted', 'circuit_open'})
             self.assertNotIn('private', str(logs.output))
         self.publish.assert_not_called()
-
-
-class PushRoutingTests(SimpleTestCase):
-    def test_only_upgraded_workers_consume_new_push_types(self):
-        task = tasks.send_push_notification_task
-        self.assertIn('push_preferences_v2', task.app.amqp.queues.consume_from)
-        router = task.app.amqp.router
-        for name in ('encouragement', 'prayer_nudge', 'prayer_updates', None, 'unknown'):
-            with self.subTest(name=name):
-                route = router.route({}, task.name, (), {'notification_type': name})
-                self.assertEqual(route['queue'].name, 'push_preferences_v2')
-                self.assertEqual(route['queue'].routing_key, 'push_preferences_v2')
-        for name in ('upcoming_fast', 'ongoing_fast', 'daily_fast', 'culmination_feast', 'weekly_prayer_requests'):
-            route = router.route({}, task.name, ('body', {}, [1], name), {})
-            self.assertEqual(route['queue'].name, 'celery')
-        self.assertEqual(router.route({}, task.name, (), {'notification_type': 'manual'})['queue'].name, 'celery')
-
-    def test_scheduled_producers_run_on_upgraded_workers(self):
-        for task in (
-            tasks.send_fast_nonjoin_nudge_task,
-            tasks.send_inactive_fast_member_nudge_task,
-            tasks.send_activity_feed_nudge_task,
-            tasks.send_prayer_acceptance_nudge_task,
-            check_expired_prayer_requests_task,
-        ):
-            with self.subTest(name=task.name):
-                route = task.app.amqp.router.route({}, task.name, (), {})
-                self.assertEqual(route['queue'].name, 'push_preferences_v2')
-                self.assertEqual(route['queue'].routing_key, 'push_preferences_v2')

@@ -5,7 +5,6 @@ from urllib.parse import urlsplit, urlunsplit
 from celery import Celery, Task
 from celery.schedules import crontab
 from celery.signals import celeryd_init, beat_init, worker_ready
-from kombu import Queue
 import sentry_sdk
 from sentry_sdk.integrations.celery import CeleryIntegration
 from decouple import config
@@ -46,34 +45,6 @@ app = BahkCelery('bahk', task_cls=PublicReadSafeTask)
 
 # Basic configuration from Django settings
 app.config_from_object('django.conf:settings', namespace='CELERY')
-
-# Older workers consume only "celery" and send unknown types without checking
-# preferences. Keep the original task signature, but isolate newer jobs.
-PREFERENCE_QUEUE = 'push_preferences_v2'
-PREFERENCE_PRODUCERS = {
-    'notifications.tasks.send_fast_nonjoin_nudge_task',
-    'notifications.tasks.send_inactive_fast_member_nudge_task',
-    'notifications.tasks.send_activity_feed_nudge_task',
-    'notifications.tasks.send_prayer_acceptance_nudge_task',
-    'prayers.tasks.check_expired_prayer_requests_task',
-}
-
-
-def route_push(name, args, kwargs, options, **extra):
-    # Legacy producers enqueue untyped user jobs before the send router runs.
-    if name in PREFERENCE_PRODUCERS:
-        return {'queue': PREFERENCE_QUEUE}
-    if name != 'notifications.tasks.send_push_notification_task':
-        return None
-    notification_type = kwargs.get('notification_type', args[3] if len(args) > 3 else None)
-    if notification_type in ('upcoming_fast', 'ongoing_fast', 'daily_fast', 'culmination_feast',
-                              'weekly_prayer_requests', 'manual'):
-        return None
-    return {'queue': PREFERENCE_QUEUE}
-
-
-app.conf.task_queues = (Queue('celery', routing_key='celery'), Queue(PREFERENCE_QUEUE, routing_key=PREFERENCE_QUEUE))
-app.conf.task_routes = (route_push,)
 
 # Configure SSL settings for Redis if using rediss://
 broker_url = config('REDIS_URL', default='redis://localhost:6379/0')
