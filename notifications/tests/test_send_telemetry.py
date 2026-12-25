@@ -287,6 +287,7 @@ class SendTelemetryTests(BaseTestCase):
                 self.assertIn(notification_destination(data), NOTIFICATION_DESTINATIONS)
 
     def test_tasks_forward_kind_and_preserve_returns(self):
+        self.enterContext(patch('notifications.tasks.awake', return_value=True))
         result = {'sent': 1, 'failed': 0, 'invalid_tokens': []}
         with patch('notifications.tasks.send_push_notification', return_value=result) as send:
             self.assertEqual(send_push_notification_task(
@@ -328,6 +329,10 @@ class SendTelemetryTests(BaseTestCase):
             if not isinstance(node, ast.Call):
                 continue
             func = node.func
+            if isinstance(func, ast.Name) and func.id == 'queue_encouragement':
+                self.assertIsInstance(node.args[0], ast.Constant)
+                self.assertIn(node.args[0].value, NOTIFICATION_KINDS)
+                continue
             if isinstance(func, ast.Name) and func.id == '_queue_fast_pushes':
                 self.assertIsInstance(node.args[0], ast.Constant)
                 self.assertIn(node.args[0].value, NOTIFICATION_KINDS)
@@ -395,7 +400,10 @@ class SendTelemetryTests(BaseTestCase):
                     kinds = [node.args[3]]
             self.assertEqual(len(kinds), 1, f'{path}:{node.lineno}')
             kind = kinds[0]
-            if isinstance(kind, ast.Name):
+            if isinstance(kind, ast.Name) and ast.unparse(node.func) == 'send_push_notification_task.delay':
+                self.assertEqual((path.name, kind.id), ('tasks.py', 'kind'))
+                self.assertEqual(next(kw.value.value for kw in node.keywords if kw.arg == 'notification_type'), 'encouragement')
+            elif isinstance(kind, ast.Name):
                 self.assertEqual((path.name, ast.unparse(node.func), kind.id), ('tasks.py', 'send_push_notification', 'kind'))
             else:
                 self.assertIsInstance(kind, ast.Constant)

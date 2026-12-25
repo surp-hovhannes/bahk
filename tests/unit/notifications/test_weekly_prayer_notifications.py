@@ -1,5 +1,5 @@
 """Unit tests for weekly prayer request notifications."""
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone as tz
 from unittest.mock import patch
 
 from django.utils import timezone
@@ -14,6 +14,7 @@ class WeeklyPrayerRequestNotificationTests(BaseTestCase):
 
     def setUp(self):
         super().setUp()
+        self.enterContext(patch('django.utils.timezone.now', return_value=datetime(2026, 1, 19, 2, tzinfo=tz.utc)))
         self.user1 = self.create_user(email='user1@example.com')
         self.user2 = self.create_user(email='user2@example.com')
         self.requester = self.create_user(email='requester@example.com')

@@ -2,7 +2,6 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from django.core.cache import cache
 from django.utils import timezone as django_timezone
 from rest_framework.test import APITestCase
 
@@ -27,11 +26,13 @@ class PrayerPushTests(APITestCase):
 
     @patch('notifications.tasks.send_push_notification_task.delay')
     def test_completion_and_thanks_keep_personal_details_in_feed(self, delay):
+        self.enterContext(patch('django.utils.timezone.now', return_value=datetime(2026, 1, 15, 18, tzinfo=timezone.utc)))
         EventType.get_or_create_default_types()
         PrayerRequest.objects.filter(pk=self.request.pk).update(
             expiration_date=django_timezone.now() - timedelta(minutes=1),
         )
-        check_expired_prayer_requests_task()
+        with self.captureOnCommitCallbacks(execute=True):
+            check_expired_prayer_requests_task()
         delay.assert_called_once()
         self.assertEqual(delay.call_args.kwargs['message'],
                          'Your prayer request has completed. Open the app to thank those who prayed for you.')
@@ -42,7 +43,8 @@ class PrayerPushTests(APITestCase):
         delay.reset_mock()
         self.client.force_authenticate(self.sender)
         message = 'Private thank-you text'
-        response = self.client.post(f'/api/prayer-requests/{self.request.pk}/send-thanks/',
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(f'/api/prayer-requests/{self.request.pk}/send-thanks/',
                                     {'message': message}, format='json')
         self.assertEqual(response.status_code, 200, response.content)
         delay.assert_called_once()
@@ -54,12 +56,9 @@ class PrayerPushTests(APITestCase):
 
     @patch('notifications.tasks.send_push_notification_task.delay')
     def test_evening_nudge_respects_pacific_acceptance_and_utc_prayer_cutoffs(self, delay):
-        key = f'bahk:prayer_nudge:{self.recipient.pk}'
-        self.addCleanup(cache.delete, key)
         for month in (1, 7):
             evening = datetime(2026, month, 15, 19, tzinfo=ZoneInfo('America/Los_Angeles'))
             with self.subTest(month=month), patch('django.utils.timezone.now', return_value=evening.astimezone(timezone.utc)):
-                cache.delete(key)
                 delay.reset_mock()
                 PrayerRequest.objects.filter(pk=self.request.pk).update(expiration_date=evening + timedelta(days=1))
                 acceptance = PrayerRequestAcceptance.objects.filter(pk=self.acceptance.pk)

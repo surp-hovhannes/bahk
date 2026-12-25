@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone as tz
 from unittest.mock import patch
 
 from django.test import TestCase
@@ -9,7 +9,13 @@ from notifications.utils import notification_destination
 from tests.fixtures.test_data import TestDataFactory
 
 
-class FastPushTests(TestCase):
+class MorningTestCase(TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 1, 15, 17, tzinfo=tz.utc)
+        self.enterContext(patch('django.utils.timezone.now', return_value=self.now))
+
+
+class FastPushTests(MorningTestCase):
     @patch('notifications.tasks.send_push_notification_task.delay')
     def test_fast_links_preserve_legacy_fields_and_destination(self, delay):
         today = timezone.now().date()
@@ -19,7 +25,7 @@ class FastPushTests(TestCase):
         fast.save()
         for offset in (0, 3):
             fast.days.add(TestDataFactory.create_day(date=today + timedelta(days=offset), church=fast.church))
-        profile = TestDataFactory.create_profile(church=fast.church)
+        profile = TestDataFactory.create_profile(church=fast.church, receive_daily_fast_push_notifications=True)
         profile.fasts.add(fast)
 
         for task in (
@@ -41,9 +47,7 @@ class FastPushTests(TestCase):
 
 
 @patch('notifications.tasks.send_push_notification_task.delay')
-class FastReminderTests(TestCase):
-    def setUp(self):
-        self.now = timezone.now()
+class FastReminderTests(MorningTestCase):
 
     def fast(self, name, offsets=(0,), church=None):
         fast = TestDataFactory.create_fast(name=name, church=church)
@@ -54,7 +58,7 @@ class FastReminderTests(TestCase):
     def join(self, *fasts, weekly=False, ongoing=True):
         profile = TestDataFactory.create_profile(
             church=fasts[0].church, include_weekly_fasts_in_notifications=weekly,
-            receive_ongoing_fast_push_notifications=ongoing,
+            receive_ongoing_fast_push_notifications=ongoing, receive_daily_fast_push_notifications=True,
         )
         profile.fasts.add(*fasts)
         return profile.user_id
@@ -123,14 +127,14 @@ class FastReminderTests(TestCase):
             self.fast('Advent', church=church)
             expected[longer] = [
                 TestDataFactory.create_profile(
-                    church=church, include_weekly_fasts_in_notifications=weekly,
+                    church=church, receive_daily_fast_push_notifications=True, include_weekly_fasts_in_notifications=weekly,
                 ).user_id for weekly in (False, True)
             ]
         weekly = self.fast('Wednesday Fasts')
         expected[weekly] = [TestDataFactory.create_profile(
-            church=weekly.church, include_weekly_fasts_in_notifications=True,
+            church=weekly.church, receive_daily_fast_push_notifications=True, include_weekly_fasts_in_notifications=True,
         ).user_id]
-        TestDataFactory.create_profile(church=weekly.church, include_weekly_fasts_in_notifications=False)
+        TestDataFactory.create_profile(church=weekly.church, receive_daily_fast_push_notifications=True, include_weekly_fasts_in_notifications=False)
 
         tasks.send_daily_fast_push_notification_task()
         self.assert_groups(delay, expected, daily=True)
@@ -186,9 +190,9 @@ class FastReminderTests(TestCase):
         fast = self.fast('Lent')
         for _ in range(10):
             self.join(fast)
-        with self.assertNumQueries(2):
+        with self.assertNumQueries(5):
             self.upcoming()
-        with self.assertNumQueries(3):
+        with self.assertNumQueries(6):
             tasks.send_ongoing_fast_push_notification_task()
 
     def test_queue_failure_surfaces_after_other_groups_run_once(self, delay):
@@ -206,3 +210,7 @@ class FastReminderTests(TestCase):
                 with self.assertLogs('notifications.tasks', level='ERROR'), self.assertRaises(RuntimeError):
                     run()
                 self.assertCountEqual([c.args[1]['fast_id'] for c in delay.call_args_list], [f.pk for f in fasts])
+                delay.reset_mock()
+                delay.side_effect = None
+                run()
+                delay.assert_called_once()

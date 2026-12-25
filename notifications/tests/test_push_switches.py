@@ -1,8 +1,7 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone as tz
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.core.cache import cache
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
@@ -10,7 +9,7 @@ from events.models import Event, EventType, UserActivityFeed
 from events.signals import track_fast_participant_milestone
 from hub.models import Profile
 from notifications import tasks
-from notifications.models import DeviceToken
+from notifications.models import DeviceToken, PushDelivery
 from notifications.utils import send_push_notification
 from prayers.models import PrayerRequest, PrayerRequestAcceptance
 from prayers.tasks import check_expired_prayer_requests_task
@@ -19,6 +18,7 @@ from tests.fixtures.test_data import TestDataFactory
 
 class PushSwitchTests(APITestCase):
     def setUp(self):
+        self.clock = self.enterContext(patch('django.utils.timezone.now', return_value=datetime(2026, 1, 15, 18, tzinfo=tz.utc)))
         EventType.get_or_create_default_types()
         self.fast = TestDataFactory.create_fast()
         self.fast.has_day_zero = False
@@ -39,18 +39,15 @@ class PushSwitchTests(APITestCase):
         fields[f'receive_{name}_push_notifications'] = enabled
         Profile.objects.filter(pk__in=[self.member.pk, self.other.pk]).update(**fields)
 
-    def check_nudge(self, task, name='encouragement', key='reengagement_nudge'):
-        key = f'bahk:{key}:{self.member.user_id}'
-        cache.delete(key)
-        self.addCleanup(cache.delete, key)
+    def check_nudge(self, task, name='encouragement'):
         self.switches(name, False)
         task()
         self.publish.assert_not_called()
-        self.assertIsNone(cache.get(key))
+        self.assertFalse(PushDelivery.objects.exists())
         self.switches(name, True)
         task()
         self.publish.assert_called_once()
-        self.assertTrue(cache.get(key))
+        self.assertEqual(PushDelivery.objects.count(), 1)
         task()
         self.publish.assert_called_once()
 
@@ -87,17 +84,20 @@ class PushSwitchTests(APITestCase):
 
     def test_prayer_nudge(self):
         self.prayer()
-        self.check_nudge(tasks.send_prayer_acceptance_nudge_task, 'prayer_nudge', 'prayer_nudge')
+        self.clock.return_value += timedelta(hours=9)
+        self.check_nudge(tasks.send_prayer_acceptance_nudge_task, 'prayer_nudge')
 
     def check_updates(self, enabled):
         self.switches('prayer_updates', enabled)
         request = self.prayer()
         PrayerRequest.objects.filter(pk=request.pk).update(expiration_date=timezone.now() - timedelta(minutes=1))
-        self.assertEqual(check_expired_prayer_requests_task()['completed_count'], 1)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(check_expired_prayer_requests_task()['completed_count'], 1)
         self.assertEqual(self.publish.call_count, int(enabled))
         self.assertTrue(UserActivityFeed.objects.filter(user=self.other.user, activity_type='prayer_request_completed').exists())
         self.client.force_authenticate(self.other.user)
-        response = self.client.post(f'/api/prayer-requests/{request.pk}/send-thanks/', {'message': 'Thanks!'}, format='json')
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(f'/api/prayer-requests/{request.pk}/send-thanks/', {'message': 'Thanks!'}, format='json')
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(response.data, {'detail': 'Thank you message sent to 1 people.', 'recipient_count': 1})
         self.assertTrue(Event.objects.filter(event_type__code=EventType.PRAYER_REQUEST_THANKS_SENT).exists())

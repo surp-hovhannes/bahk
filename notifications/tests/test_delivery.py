@@ -1,0 +1,206 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from unittest import skipUnless
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+from django.db import connection, close_old_connections
+from django.test import TestCase, TransactionTestCase
+
+from notifications import tasks
+from notifications.delivery import awake, claim_day, local_now, record_update
+from notifications.models import DeviceToken, PushDelivery
+from prayers.models import PrayerRequest, PrayerRequestAcceptance
+from tests.fixtures.test_data import TestDataFactory as Factory
+
+
+class DeliveryTests(TestCase):
+    def setUp(self):
+        self.day = datetime(2026, 3, 8, tzinfo=ZoneInfo('America/Los_Angeles'))
+        self.clock = self.enterContext(patch('django.utils.timezone.now'))
+        self.at(8)
+        self.profile = Factory.create_profile(
+            receive_daily_fast_push_notifications=True, receive_prayer_nudge_push_notifications=True,
+            receive_weekly_prayer_request_push_notifications=True, receive_encouragement_push_notifications=True,
+        )
+        self.uid = self.profile.user_id
+        self.delay = self.enterContext(patch('notifications.tasks.send_push_notification_task.delay'))
+
+    def at(self, hour, minute=0, days=0):
+        self.clock.return_value = (self.day + timedelta(days=days, hours=hour, minutes=minute)).astimezone(timezone.utc)
+
+    def test_zones_dst_and_unknown(self):
+        for month, day, pacific, eastern in [(3, 7, 16, 13), (3, 8, 15, 12), (10, 31, 15, 12), (11, 1, 16, 13)]:
+            for zone, hour, minute in [
+                ('America/Los_Angeles', pacific, 0), ('America/New_York', eastern, 0),
+                ('Asia/Yerevan', 4, 0), ('Asia/Kolkata', 2, 30), ('UTC', pacific, 0),
+                ('', pacific, 0), (None, pacific, 0), ('bad/zone', pacific, 0),
+            ]:
+                with self.subTest(zone=zone, month=month, day=day):
+                    start = datetime(2026, month, day, hour, minute, tzinfo=timezone.utc)
+                    self.assertFalse(awake(local_now(start - timedelta(minutes=1), zone)))
+                    self.assertTrue(awake(local_now(start, zone)))
+                    self.assertFalse(awake(local_now(start + timedelta(hours=13), zone)))
+
+    def test_windows_and_reentrant_worker(self):
+        for offset in (0, 3):
+            fast = Factory.create_fast(church=self.profile.church)
+            fast.days.create(date=self.day.date() + timedelta(days=offset), church=fast.church)
+            if not offset:
+                fast.culmination_feast_date = self.day.date()
+                fast.save()
+            self.profile.fasts.add(fast)
+        request = PrayerRequest.objects.create(requester=Factory.create_user(), title='Prayer', status='approved', duration_days=7)
+        acceptance = PrayerRequestAcceptance.objects.create(prayer_request=request, user=self.profile.user)
+        PrayerRequestAcceptance.objects.filter(pk=acceptance.pk).update(accepted_at=self.day - timedelta(days=3))
+        PrayerRequest.objects.create(requester=request.requester, title='Another', status='approved', duration_days=7)
+        for task, hour, minute, end, cutoff in [
+            (tasks.send_daily_fast_push_notification_task, 8, 0, 10, 0),
+            (tasks.send_ongoing_fast_push_notification_task, 8, 0, 10, 0),
+            (tasks.send_upcoming_fast_push_notification_task, 8, 0, 10, 0),
+            (tasks.send_culmination_feast_push_notification_task, 8, 30, 10, 30),
+            (tasks.send_weekly_prayer_request_push_notification_task, 18, 0, 20, 0),
+            (tasks.send_prayer_acceptance_nudge_task, 19, 0, 20, 30),
+        ]:
+            with self.subTest(task=task.name):
+                self.delay.reset_mock()
+                self.at(hour, minute - 1)
+                task()
+                self.at(end, cutoff)
+                task()
+                self.delay.assert_not_called()
+                self.at(hour, minute)
+                self.delay.side_effect = lambda *args, **kwargs: task() if self.delay.call_count == 1 else None
+                task()
+                self.at(end, cutoff - 1)
+                task()
+                self.delay.assert_called_once()
+        self.at(18, days=1)
+        self.delay.reset_mock()
+        tasks.send_weekly_prayer_request_push_notification_task()
+        self.delay.assert_not_called()
+
+    def test_local_fast_date_ahead_of_utc(self):
+        self.profile.timezone = 'Pacific/Auckland'
+        self.profile.save(update_fields=['timezone'])
+        self.clock.return_value = datetime(2026, 3, 7, 19, tzinfo=timezone.utc)
+        fast = Factory.create_fast(church=self.profile.church)
+        fast.days.create(date=self.day.date(), church=fast.church)
+        tasks.send_daily_fast_push_notification_task()
+        self.delay.assert_called_once()
+
+    def test_held_events_replay_cancel_cleanup_and_delete(self):
+        self.at(21)
+        with self.captureOnCommitCallbacks(execute=True):
+            for event in (None, None, 10, 10, 11):
+                record_update(42, [self.uid], event)
+        self.assertEqual(PushDelivery.objects.filter(pending=True).count(), 3)
+        self.at(7, 59, 1)
+        tasks.maintain_push_deliveries_task()
+        self.delay.assert_not_called()
+        self.at(8, days=1)
+        tasks.maintain_push_deliveries_task()
+        tasks.maintain_push_deliveries_task()
+        self.assertEqual(self.delay.call_count, 3)
+        self.at(22, days=1)
+        for event in (None, 12):
+            record_update(43, [self.uid], event)
+        for value in (False, True):
+            self.profile.receive_prayer_updates_push_notifications = value
+            self.profile.save(update_fields=['receive_prayer_updates_push_notifications'])
+        self.at(8, days=2)
+        tasks.maintain_push_deliveries_task()
+        self.assertEqual(self.delay.call_count, 3)
+        self.at(22, days=31)
+        tasks.maintain_push_deliveries_task()
+        self.assertEqual(PushDelivery.objects.count(), 2)
+        record_update(44, [self.uid])
+        self.profile.user.delete()
+        self.assertFalse(PushDelivery.objects.exists())
+
+    def test_encouragement_limits(self):
+        def send(kind, day, hour=12):
+            self.at(hour, days=day)
+            tasks.queue_encouragement(kind, [self.uid], self.clock.return_value, 'test', 'activity')
+
+        send('nudge_nonjoin', 0, 7)
+        send('nudge_inactive', 0)
+        send('fast_milestone', 0)
+        send('nudge_activity_feed', 1)
+        self.assertEqual(self.delay.call_count, 1)
+        send('fast_milestone', 1)
+        send('nudge_nonjoin', 2)
+        send('fast_milestone', 3)
+        send('nudge_activity_feed', 7, 11)
+        self.assertEqual(self.delay.call_count, 3)
+        send('nudge_activity_feed', 7)
+        self.assertEqual(self.delay.call_count, 4)
+
+    @patch('notifications.utils.PushClient')
+    def test_two_phones_and_night_sender_guard(self, client):
+        for i in range(2):
+            DeviceToken.objects.create(user=self.profile.user, device_type='ios', token=f'ExponentPushToken[phone{i}]')
+        publish = client.return_value.publish
+        publish.return_value = {'status': 'ok'}
+        self.at(21)
+        tasks.send_push_notification_task('test', {}, [self.uid], 'daily_fast')
+        publish.assert_not_called()
+        tasks.send_push_notification_task('test', {}, [self.uid], 'manual')
+        self.assertEqual(publish.call_count, 2)
+        self.at(8)
+        tasks.send_push_notification_task('test', {}, [self.uid], 'daily_fast')
+        self.assertEqual(publish.call_count, 4)
+
+    def test_failed_update_retries_and_replay_stays_suppressed(self):
+        self.delay.side_effect = OSError('queue unavailable')
+        with self.assertLogs('notifications.tasks', level='ERROR'), self.captureOnCommitCallbacks(execute=True):
+            record_update(44, [self.uid], 19)
+        self.assertTrue(PushDelivery.objects.get().pending)
+        self.delay.side_effect = None
+        tasks.maintain_push_deliveries_task()
+        with self.captureOnCommitCallbacks(execute=True):
+            record_update(44, [self.uid], 19)
+        self.assertEqual(self.delay.call_count, 2)
+        self.assertFalse(PushDelivery.objects.get().pending)
+
+    def test_failed_group_preserves_only_published_claims(self):
+        from events.models import UserActivityFeed
+
+        for count in (5, 6, 7):
+            profile = Factory.create_profile(receive_encouragement_push_notifications=True)
+            for _ in range(count):
+                UserActivityFeed.objects.create(user=profile.user, activity_type='event', title='Update')
+        self.delay.side_effect = [None, OSError('queue unavailable')]
+        with self.assertRaises(OSError):
+            tasks.send_activity_feed_nudge_task()
+        sent = self.delay.call_args_list[0].kwargs['user_ids']
+        self.assertEqual(PushDelivery.objects.get().user_id, sent[0])
+        self.delay.reset_mock()
+        self.delay.side_effect = None
+        tasks.send_activity_feed_nudge_task()
+        self.assertEqual(self.delay.call_count, 2)
+        self.assertEqual(PushDelivery.objects.count(), 3)
+        for call in self.delay.call_args_list:
+            self.assertNotIn(sent[0], call.kwargs['user_ids'])
+
+
+@skipUnless(connection.vendor == 'postgresql', 'Concurrent writers require PostgreSQL')
+class ConcurrentClaimTests(TransactionTestCase):
+    def test_two_connections_claim_the_same_occasion(self):
+        uid = Factory.create_user().pk
+        now = datetime(2026, 1, 12, 16, tzinfo=timezone.utc)
+        barrier = Barrier(2)
+
+        def worker():
+            close_old_connections()
+            try:
+                barrier.wait(timeout=10)
+                return claim_day('daily_fast', now.date(), [uid], now)
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(worker) for _ in range(2)]
+            winners = [future.result(timeout=20) for future in futures]
+        self.assertCountEqual(winners, [{}, {uid: PushDelivery.objects.get().pk}])
