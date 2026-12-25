@@ -832,7 +832,13 @@ def flush_prayer_updates(occasion=None):
 def send_prayer_update_task(occasion, user_ids):
     from .constants import PRAYER_REQUEST_THANKS_MESSAGE, PRAYER_REQUEST_COMPLETED_MESSAGE
 
+    from prayers.models import PrayerRequest
+    from .delivery import cancel_prayer_updates
+
     kind, request_id, _ = occasion.split(':')
+    if not PrayerRequest.objects.filter(pk=request_id).exclude(status='deleted').exists():
+        cancel_prayer_updates(request_id)
+        return
     data = {'screen': f'prayer-request/{request_id}'}
     for start in range(0, len(user_ids), 100):
         pending = PushDelivery.objects.filter(occasion=occasion, user_id__in=user_ids[start:start + 100], pending=True)

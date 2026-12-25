@@ -5,6 +5,8 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
+from rest_framework.test import APIRequestFactory, force_authenticate
+
 from django.db import connection, close_old_connections
 from django.test import TestCase, TransactionTestCase
 
@@ -90,15 +92,56 @@ class DeliveryTests(TestCase):
         tasks.send_daily_fast_push_notification_task()
         self.delay.assert_called_once()
 
+    def prayer_request(self, status='completed'):
+        return PrayerRequest.objects.create(requester=self.profile.user, title='Prayer', status=status, duration_days=7)
+
+    def delete_request(self, prayer):
+        from prayers.views import PrayerRequestViewSet
+
+        request = APIRequestFactory().delete('/')
+        force_authenticate(request, self.profile.user)
+        response = PrayerRequestViewSet.as_view({'delete': 'destroy'})(request, pk=prayer.pk)
+        self.assertEqual(response.status_code, 204)
+
+    def test_delete_expired_request_skips_completion(self):
+        from events.models import EventType
+
+        EventType.get_or_create_default_types()
+        prayer = self.prayer_request('approved')
+        self.at(9, days=8)
+        self.delete_request(prayer)
+        self.assertFalse(PushDelivery.objects.exists())
+
+    @patch('notifications.utils.PushClient')
+    def test_deletion_cancels_pending_and_queued_updates(self, client):
+        DeviceToken.objects.create(user=self.profile.user, token='ExponentPushToken[deleted]', device_type='ios')
+        for delete in (self.delete_request, lambda p: PrayerRequest.objects.filter(pk=p.pk).update(status='deleted'),
+                       lambda p: p.delete()):
+            prayer = self.prayer_request()
+            self.at(21)
+            for event in (None, 10):
+                record_update(prayer.pk, [self.uid], event)
+            keys = list(PushDelivery.objects.filter(pending=True).values_list('occasion', flat=True))
+            self.assertEqual(len(keys), 2)
+            delete(prayer)
+            if delete == self.delete_request:
+                self.assertFalse(PushDelivery.objects.filter(pending=True).exists())
+            self.at(8, days=1)
+            for key in keys:
+                tasks.send_prayer_update_task(key, [self.uid])
+            self.assertFalse(PushDelivery.objects.filter(pending=True).exists())
+        client.return_value.publish.assert_not_called()
+
     @patch('notifications.utils.PushClient')
     def test_held_events_replay_cancel_cleanup_and_delete(self, client):
+        request_id = self.prayer_request().pk
         DeviceToken.objects.create(user=self.profile.user, token='ExponentPushToken[held]', device_type='ios')
         send = client.return_value.publish
         send.return_value = {'status': 'ok'}
         self.at(21)
         with self.captureOnCommitCallbacks(execute=True):
             for event in (None, None, 10, 10, 11):
-                record_update(42, [self.uid], event)
+                record_update(request_id, [self.uid], event)
         self.assertEqual(PushDelivery.objects.filter(pending=True).count(), 3)
         self.at(7, 59, 1)
         tasks.maintain_push_deliveries_task()
@@ -108,8 +151,9 @@ class DeliveryTests(TestCase):
         tasks.maintain_push_deliveries_task()
         self.assertEqual(send.call_count, 3)
         self.at(22, days=1)
+        second_id = self.prayer_request().pk
         for event in (None, 12):
-            record_update(43, [self.uid], event)
+            record_update(second_id, [self.uid], event)
         for value in (False, True):
             self.profile.receive_prayer_updates_push_notifications = value
             self.profile.save(update_fields=['receive_prayer_updates_push_notifications'])
@@ -119,7 +163,7 @@ class DeliveryTests(TestCase):
         self.at(22, days=31)
         tasks.maintain_push_deliveries_task()
         self.assertEqual(PushDelivery.objects.count(), 2)
-        record_update(44, [self.uid])
+        record_update(self.prayer_request().pk, [self.uid])
         self.profile.user.delete()
         self.assertFalse(PushDelivery.objects.exists())
 
@@ -177,6 +221,7 @@ class DeliveryTests(TestCase):
 
     @patch('notifications.tasks.send_prayer_update_task.delay')
     def test_failed_publication_cannot_undo_opt_out(self, queue):
+        request_id = self.prayer_request().pk
         def cancel(**kwargs):
             for value in (False, True):
                 self.profile.receive_prayer_updates_push_notifications = value
@@ -185,7 +230,7 @@ class DeliveryTests(TestCase):
 
         queue.side_effect = cancel
         with self.assertLogs('notifications.tasks', level='ERROR'), self.captureOnCommitCallbacks(execute=True):
-            record_update(44, [self.uid], 19)
+            record_update(request_id, [self.uid], 19)
         queue.side_effect = None
         tasks.maintain_push_deliveries_task()
         queue.assert_called_once()
@@ -193,9 +238,10 @@ class DeliveryTests(TestCase):
 
     @patch('notifications.tasks.send_prayer_update_task.delay')
     def test_failed_update_retries_and_replay_stays_suppressed(self, queue):
+        request_id = self.prayer_request().pk
         queue.side_effect = OSError('queue unavailable')
         with self.assertLogs('notifications.tasks', level='ERROR'), self.captureOnCommitCallbacks(execute=True):
-            record_update(44, [self.uid], 19)
+            record_update(request_id, [self.uid], 19)
         self.assertTrue(PushDelivery.objects.get().pending)
         queue.side_effect = None
         tasks.maintain_push_deliveries_task()
@@ -206,20 +252,21 @@ class DeliveryTests(TestCase):
                 tasks.send_prayer_update_task(**queue.call_args.kwargs)
             client.return_value.publish.assert_called_once()
         with self.captureOnCommitCallbacks(execute=True):
-            record_update(44, [self.uid], 19)
+            record_update(request_id, [self.uid], 19)
         self.assertEqual(queue.call_count, 2)
         self.assertFalse(PushDelivery.objects.get().pending)
 
     @patch('notifications.utils.PushClient')
     def test_delayed_prayer_worker_holds_both_events_until_morning(self, client):
+        request_id = self.prayer_request().pk
         for phone in (1, 2):
             DeviceToken.objects.create(user=self.profile.user, token=f'ExponentPushToken[{phone}]', device_type='ios')
         publish = client.return_value.publish
         publish.return_value = {'status': 'ok'}
         self.at(20, 59)
         with patch('notifications.tasks.send_prayer_update_task.delay') as queue, self.captureOnCommitCallbacks(execute=True):
-            record_update(42, [self.uid])
-            record_update(42, [self.uid], 10)
+            record_update(request_id, [self.uid])
+            record_update(request_id, [self.uid], 10)
         self.assertEqual(queue.call_count, 2)
         self.at(21, 1)
         for call in queue.call_args_list:

@@ -112,6 +112,16 @@ def record_update(request_id, users, thanks_id=None):
             transaction.on_commit(lambda: flush_prayer_updates(occasion), robust=True)
 
 
+def cancel_prayer_updates(request_id):
+    from django.db.models import Q
+
+    PushDelivery.objects.filter(
+        Q(occasion=f"prayer_request_completed:{request_id}:") |
+        Q(occasion__startswith=f"prayer_thanks:{request_id}:"),
+        pending=True,
+    ).update(pending=False)
+
+
 def ready_updates(occasion=None):
     """Only the consuming worker clears pending. A broker failure needs no repair."""
     pending = PushDelivery.objects.filter(pending=True)

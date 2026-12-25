@@ -5,7 +5,7 @@ from django.utils.translation import activate, get_language_from_request
 from rest_framework import generics
 from rest_framework.permissions import AllowAny
 
-from notifications.delivery import record_update
+from notifications.delivery import cancel_prayer_updates, record_update
 from prayers.models import Prayer, PrayerSet
 from prayers.serializers import (
     PrayerSerializer,
@@ -374,6 +374,8 @@ class PrayerRequestViewSet(viewsets.ModelViewSet):
     def get_object(self):
         """Retrieve object and ensure expired approved requests are completed."""
         prayer_request = super().get_object()
+        if self.action == "destroy":
+            return prayer_request
         return self._ensure_completed_if_expired(prayer_request)
 
     # Note: analytics tracking for prayer request views is handled via explicit
@@ -406,6 +408,7 @@ class PrayerRequestViewSet(viewsets.ModelViewSet):
 
         serializer.save()
 
+    @transaction.atomic
     def perform_destroy(self, instance):
         """Soft delete: set status to deleted."""
         if instance.requester != self.request.user:
@@ -413,6 +416,7 @@ class PrayerRequestViewSet(viewsets.ModelViewSet):
 
         instance.status = 'deleted'
         instance.save(update_fields=['status', 'updated_at'])
+        cancel_prayer_updates(instance.pk)
 
     @action(detail=True, methods=['post'])
     def accept(self, request, pk=None):
