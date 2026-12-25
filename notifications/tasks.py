@@ -1,5 +1,5 @@
 from celery import shared_task
-from notifications.utils import send_push_notification, telemetry_task_kwargs
+from notifications.utils import TRANSPORT_ERROR_LIMIT, send_push_notification, telemetry_task_kwargs
 from hub.models import Fast, Devotional, FastParticipation
 from hub.models import Profile
 from django.utils import timezone
@@ -148,18 +148,38 @@ def send_push_notification_task(message, data=None, user_ids=None, notification_
         logger.warning("send_push_notification_task called with no user_ids")
         return
 
-    users = list(User.objects.filter(id__in=user_ids, is_active=True))
-    if not users:
+    # Keep the old bulk sender's receipt/telemetry flush boundary. Fast and
+    # weekly jobs retain their existing call-wide transport recovery budget.
+    chunk_size = len(user_ids)
+    if notification_type in ('encouragement', 'prayer_nudge', 'prayer_updates'):
+        user_ids = list(dict.fromkeys(user_ids))
+        chunk_size = 100
+
+    result = None
+    for start in range(0, len(user_ids), chunk_size):
+        users = list(User.objects.filter(id__in=user_ids[start:start + chunk_size], is_active=True))
+        if not users:
+            continue
+        batch = send_push_notification(
+            message=message, data=data, users=users, notification_type=notification_type, kind=kind,
+        )
+        if result is None:
+            result = batch
+            continue
+
+        for field in ('sent', 'failed', 'skipped', 'transport_errors_omitted'):
+            result[field] += batch[field]
+        result['success'] |= batch['success']
+        result['circuit_open'] |= batch['circuit_open']
+        result['invalid_tokens'].extend(batch['invalid_tokens'])
+        result['errors'] = (result['errors'] + batch['errors'])[:TRANSPORT_ERROR_LIMIT]
+        errors = result['transport_errors'] + batch['transport_errors']
+        result['transport_errors'] = errors[:TRANSPORT_ERROR_LIMIT]
+        result['transport_errors_omitted'] += max(0, len(errors) - TRANSPORT_ERROR_LIMIT)
+
+    if result is None:
         logger.warning("send_push_notification_task: no active users found among %d targets", len(user_ids))
         return
-
-    result = send_push_notification(
-        message=message,
-        data=data,
-        users=users,
-        notification_type=notification_type,
-        kind=kind,
-    )
     logger.info(
         "send_push_notification_task result: sent=%d, failed=%d, skipped=%d, circuit_open=%s",
         result.get('sent', 0),

@@ -1,6 +1,7 @@
 from datetime import timedelta
 from unittest.mock import patch
 
+from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.test import SimpleTestCase
 from django.utils import timezone
@@ -118,6 +119,28 @@ class PushSwitchTests(APITestCase):
                 self.switches(name, False)
                 self.assertEqual(queued()['sent'], 0)
         self.publish.assert_not_called()
+
+    def test_bulk_pushes_flush_each_hundred_active_users(self):
+        User = get_user_model()
+        users = User.objects.bulk_create([User(username=f'bulk{i}') for i in range(101)])
+        ids = [user.pk for user in users]
+        for name, kind in (('encouragement', 'fast_milestone'), ('prayer_updates', 'prayer_thanks')):
+            with self.subTest(name=name), patch('notifications.tasks.send_push_notification') as send:
+                send.side_effect = [
+                    dict(sent=size, success=True, skipped=0, failed=0, circuit_open=False,
+                         invalid_tokens=[], errors=[], transport_errors=[], transport_errors_omitted=0)
+                    for size in (100, 1)
+                ]
+                result = tasks.send_push_notification_task(
+                    'body', user_ids=ids + ids[:1], notification_type=name, kind=kind,
+                )
+                batches = [call.kwargs['users'] for call in send.call_args_list]
+                self.assertEqual([len(batch) for batch in batches], [100, 1])
+                self.assertCountEqual([user.pk for batch in batches for user in batch], ids)
+                for call in send.call_args_list:
+                    self.assertEqual(call.kwargs['notification_type'], name)
+                    self.assertEqual(call.kwargs['kind'], kind)
+                self.assertEqual(result['sent'], 101)
 
     def test_untyped_legacy_user_task_is_dropped(self):
         with self.assertLogs('notifications.tasks', level='ERROR'):
