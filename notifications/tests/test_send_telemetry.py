@@ -22,6 +22,7 @@ from tests.base import BaseTestCase
 @override_settings(NOTIFICATION_TELEMETRY_ENABLED=True)
 class SendTelemetryTests(BaseTestCase):
     def setUp(self):
+        self.enterContext(patch('notifications.utils.awake', return_value=True))
         self.user = self.create_user()
         self.device = DeviceToken.objects.create(
             user=self.user, token='ExponentPushToken[telemetry-private]', device_type='ios',

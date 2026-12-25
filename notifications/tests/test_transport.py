@@ -1,5 +1,5 @@
 """Mocked Expo transport regressions; never contact the provider."""
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 from django.test import override_settings
@@ -20,6 +20,7 @@ from notifications.utils import send_push_notification
 @override_settings(CACHES={'default': {'BACKEND': 'django.core.cache.backends.dummy.DummyCache'}})
 class TransportTests(BaseTestCase):
     def setUp(self):
+        self.clock = self.enterContext(patch('django.utils.timezone.now', return_value=datetime(2026, 1, 15, 18, tzinfo=timezone.utc)))
         self.user = self.create_user()
         self.device = DeviceToken.objects.create(
             user=self.user, token='ExponentPushToken[transport-private]', device_type='ios',
@@ -293,6 +294,28 @@ class TransportTests(BaseTestCase):
         self.assertEqual(result['sent'], 20)
         self.assertEqual(sum(q['sql'].lstrip().startswith('UPDATE') for q in queries), 20)
 
+    def test_quiet_hours_begin_between_devices_and_during_backoff(self):
+        from hub.models import Profile
+
+        Profile.objects.create(user=self.user, timezone='Asia/Tokyo', receive_daily_fast_push_notifications=True)
+        self.add_devices(1)
+        night = datetime(2026, 1, 15, 12, tzinfo=timezone.utc)
+
+        def first_phone(message):
+            self.clock.return_value = night
+            return self.ticket()
+
+        self.clock.return_value = night - timedelta(seconds=1)
+        self.publish.side_effect = first_phone
+        result = send_push_notification('test', users=[self.user], notification_type='daily_fast')
+        self.assertEqual((result['sent'], result['skipped']), (1, 1))
+        self.clock.return_value = night - timedelta(seconds=1)
+        self.publish.side_effect = [self.rejection(503)]
+        with patch('notifications.utils.time.sleep', side_effect=lambda _: setattr(self.clock, 'return_value', night)):
+            result = send_push_notification('test', users=[self.user], notification_type='daily_fast')
+        self.assertEqual((result['sent'], result['skipped']), (0, 2))
+        self.assertEqual(self.publish.call_count, 2)
+
     def test_initial_and_retry_checks_do_not_repeat_audience_in_sql(self):
         from hub.models import Profile
         from notifications.utils import _still_eligible
@@ -307,7 +330,7 @@ class TransportTests(BaseTestCase):
             )
         self.assertEqual(result['sent'], 5)
         self.assertEqual(eligible.call_count, 6)
-        checks = [q['sql'] for q in queries if 'SELECT 1 AS' in q['sql']]
+        checks = [q['sql'] for q in queries if '"hub_profile"."timezone"' in q['sql']]
         self.assertEqual(len(checks), 6)
         self.assertTrue(all(' IN (' not in sql and '100199' not in sql for sql in checks))
 

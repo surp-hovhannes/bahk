@@ -10,6 +10,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from .constants import NOTIFICATION_TYPE_FILTERS
+from .delivery import awake, local_now
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +129,8 @@ def _still_eligible(device, notification_type):
         preference = NOTIFICATION_TYPE_FILTERS.get(notification_type)
         if preference:
             query = query.filter(**{f'user__profile__{preference}': True})
+            row = query.values_list('user__profile__timezone').first()
+            return row is not None and awake(local_now(timezone.now(), row[0]))
         return query.exists()
 
 
