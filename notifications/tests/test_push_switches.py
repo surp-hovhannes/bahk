@@ -152,3 +152,16 @@ class PushRoutingTests(SimpleTestCase):
             route = router.route({}, task.name, ('body', {}, [1], name), {})
             self.assertEqual(route['queue'].name, 'celery')
         self.assertEqual(router.route({}, task.name, (), {'notification_type': 'manual'})['queue'].name, 'celery')
+
+    def test_scheduled_producers_run_on_upgraded_workers(self):
+        for task in (
+            tasks.send_fast_nonjoin_nudge_task,
+            tasks.send_inactive_fast_member_nudge_task,
+            tasks.send_activity_feed_nudge_task,
+            tasks.send_prayer_acceptance_nudge_task,
+            check_expired_prayer_requests_task,
+        ):
+            with self.subTest(name=task.name):
+                route = task.app.amqp.router.route({}, task.name, (), {})
+                self.assertEqual(route['queue'].name, 'push_preferences_v2')
+                self.assertEqual(route['queue'].routing_key, 'push_preferences_v2')

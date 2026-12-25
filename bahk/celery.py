@@ -50,9 +50,19 @@ app.config_from_object('django.conf:settings', namespace='CELERY')
 # Older workers consume only "celery" and send unknown types without checking
 # preferences. Keep the original task signature, but isolate newer jobs.
 PREFERENCE_QUEUE = 'push_preferences_v2'
+PREFERENCE_PRODUCERS = {
+    'notifications.tasks.send_fast_nonjoin_nudge_task',
+    'notifications.tasks.send_inactive_fast_member_nudge_task',
+    'notifications.tasks.send_activity_feed_nudge_task',
+    'notifications.tasks.send_prayer_acceptance_nudge_task',
+    'prayers.tasks.check_expired_prayer_requests_task',
+}
 
 
 def route_push(name, args, kwargs, options, **extra):
+    # Legacy producers enqueue untyped user jobs before the send router runs.
+    if name in PREFERENCE_PRODUCERS:
+        return {'queue': PREFERENCE_QUEUE}
     if name != 'notifications.tasks.send_push_notification_task':
         return None
     notification_type = kwargs.get('notification_type', args[3] if len(args) > 3 else None)
