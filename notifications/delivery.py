@@ -14,6 +14,9 @@ from .models import PushDelivery
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
 WINDOWS = {
+    "nudge_nonjoin": (time(9), time(10)),
+    "nudge_inactive": (time(10), time(11)),
+    "nudge_activity_feed": (time(11), time(12)),
     "daily_fast": (time(8), time(10)),
     "ongoing_fast": (time(8), time(10)),
     "upcoming_fast": (time(8), time(10)),
@@ -36,10 +39,10 @@ def awake(local):
     return 8 <= local.hour < 21
 
 
-def audience(kind, now):
+def audience(kind, now, *, window=None):
     """Group by recipient date, including Sunday across the UTC date line."""
     profiles = Profile.objects.filter(user__is_active=True, **{NOTIFICATION_TYPE_FILTERS[kind]: True})
-    start, end = WINDOWS.get(kind, (time(8), time(21)))
+    start, end = WINDOWS[window or kind]
     groups = defaultdict(dict)
     for uid, zone in profiles.values_list("user_id", "timezone"):
         local = local_now(now, zone)

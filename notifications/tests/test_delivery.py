@@ -119,6 +119,25 @@ class DeliveryTests(TestCase):
         self.profile.user.delete()
         self.assertFalse(PushDelivery.objects.exists())
 
+    def test_tokyo_nudge_windows(self):
+        from bahk.celery import app
+        from notifications.delivery import audience
+
+        self.profile.timezone = 'Asia/Tokyo'
+        self.profile.save(update_fields=['timezone'])
+        for hour, name, window in (
+            (9, 'fast-nonjoin', 'nudge_nonjoin'),
+            (10, 'inactive-fast-member', 'nudge_inactive'),
+            (11, 'activity-feed', 'nudge_activity_feed'),
+        ):
+            schedule = app.conf.beat_schedule[f'send-{name}-nudge-daily']['schedule']
+            self.assertEqual(schedule.hour, set(range(24)))
+            self.assertEqual(schedule.minute, {0, 15, 30, 45})
+            start = datetime(2026, 3, 8, hour - 9, tzinfo=timezone.utc)
+            for minute in (-1, 0, 45, 60):
+                groups = audience('encouragement', start + timedelta(minutes=minute), window=window)
+                self.assertEqual(self.uid in groups.get(self.day.date(), {}), 0 <= minute < 60)
+
     def test_encouragement_limits(self):
         def send(kind, day, hour=12):
             self.at(hour, days=day)
@@ -167,6 +186,7 @@ class DeliveryTests(TestCase):
     def test_failed_group_preserves_only_published_claims(self):
         from events.models import UserActivityFeed
 
+        self.at(11)
         for count in (5, 6, 7):
             profile = Factory.create_profile(receive_encouragement_push_notifications=True)
             for _ in range(count):

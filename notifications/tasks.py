@@ -697,7 +697,7 @@ def claimed_groups(claims, keys):
 @shared_task
 def send_fast_nonjoin_nudge_task():
     now = timezone.now()
-    for day, users in audience('encouragement', now).items():
+    for day, users in audience('encouragement', now, window='nudge_nonjoin').items():
         _nonjoin(day, users, now)
 
 
@@ -760,7 +760,7 @@ def _inactive_users(now):
 @shared_task
 def send_inactive_fast_member_nudge_task():
     now = timezone.now()
-    for day, users in audience('encouragement', now).items():
+    for day, users in audience('encouragement', now, window='nudge_inactive').items():
         for fast in Fast.objects.filter(days__date=day).distinct():
             inactive = _inactive_users(now).filter(pk__in=users, profile__fasts=fast)
             queue_encouragement(
@@ -772,7 +772,8 @@ def send_inactive_fast_member_nudge_task():
 @shared_task
 def send_activity_feed_nudge_task():
     now = timezone.now()
-    users = _inactive_users(now).annotate(
+    groups = audience('encouragement', now, window='nudge_activity_feed')
+    users = _inactive_users(now).filter(pk__in=[uid for group in groups.values() for uid in group]).annotate(
         unread_count=Count('activity_feed_items', filter=Q(activity_feed_items__is_read=False)),
     ).filter(unread_count__gte=5)
     counts = dict(users.values_list('pk', 'unread_count'))

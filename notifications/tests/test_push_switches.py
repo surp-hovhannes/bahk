@@ -52,6 +52,7 @@ class PushSwitchTests(APITestCase):
         self.publish.assert_called_once()
 
     def test_join(self):
+        self.clock.return_value -= timedelta(hours=1)
         self.other.fasts.add(self.fast)
         self.switches('encouragement', False)
         tasks.send_fast_nonjoin_nudge_task()
@@ -65,6 +66,7 @@ class PushSwitchTests(APITestCase):
         self.check_nudge(tasks.send_inactive_fast_member_nudge_task)
 
     def test_activity(self):
+        self.clock.return_value += timedelta(hours=1)
         for _ in range(5):
             UserActivityFeed.objects.create(user=self.member.user, activity_type='event', title='Update')
         self.check_nudge(tasks.send_activity_feed_nudge_task)

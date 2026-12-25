@@ -198,7 +198,7 @@ app.conf.beat_schedule = {
     },
     'send-fast-nonjoin-nudge-daily': {
         'task': 'notifications.tasks.send_fast_nonjoin_nudge_task',
-        'schedule': crontab(hour=9, minute=0),  # 9 AM daily
+        'schedule': crontab(minute='*/15'),
         'options': {
             'sentry': {
                 'monitor_slug': 'daily-fast-nonjoin-nudge',
@@ -207,7 +207,7 @@ app.conf.beat_schedule = {
     },
     'send-inactive-fast-member-nudge-daily': {
         'task': 'notifications.tasks.send_inactive_fast_member_nudge_task',
-        'schedule': crontab(hour=10, minute=0),  # 10 AM daily
+        'schedule': crontab(minute='*/15'),
         'options': {
             'sentry': {
                 'monitor_slug': 'daily-inactive-fast-member-nudge',
@@ -216,7 +216,7 @@ app.conf.beat_schedule = {
     },
     'send-activity-feed-nudge-daily': {
         'task': 'notifications.tasks.send_activity_feed_nudge_task',
-        'schedule': crontab(hour=11, minute=0),  # 11 AM daily
+        'schedule': crontab(minute='*/15'),
         'options': {
             'sentry': {
                 'monitor_slug': 'daily-activity-feed-nudge',
