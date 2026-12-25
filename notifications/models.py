@@ -302,7 +302,9 @@ class PushDelivery(models.Model):
     """
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    # Django deletes these rows with the account. A database constraint would block
+    # account deletion by code that predates this model, during a deploy or rollback.
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, db_constraint=False)
     kind = models.CharField(max_length=32)
     occasion = models.CharField(max_length=80)
     encouragement_day = models.DateField(null=True)

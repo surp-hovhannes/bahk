@@ -237,6 +237,12 @@ class DeliveryTests(TestCase):
         tasks.send_push_notification_task('test', {}, [self.uid], 'daily_fast')
         self.assertEqual(publish.call_count, 4)
 
+    def test_code_without_this_table_can_still_delete_accounts(self):
+        """Older code cannot cascade to these rows, so the database must not object."""
+        with connection.cursor() as cursor:
+            constraints = connection.introspection.get_constraints(cursor, PushDelivery._meta.db_table)
+        self.assertFalse([name for name, c in constraints.items() if c['foreign_key']])
+
     def queue_daily(self):
         """Queue today's push for one person with two phones, and return the worker's job."""
         fast = Factory.create_fast(church=self.profile.church)

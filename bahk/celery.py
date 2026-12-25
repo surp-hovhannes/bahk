@@ -146,6 +146,11 @@ app.conf.beat_schedule = {
     'maintain-push-deliveries': {
         'task': 'notifications.tasks.maintain_push_deliveries_task',
         'schedule': crontab(minute='*/15'),
+        'options': {
+            'sentry': {
+                'monitor_slug': 'push-delivery-maintenance',
+            }
+        }
     },
     'send-culmination-feast-notifications-daily': {
         'task': 'notifications.tasks.send_culmination_feast_push_notification_task',

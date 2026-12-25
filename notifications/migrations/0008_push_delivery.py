@@ -23,7 +23,7 @@ class Migration(migrations.Migration):
                 ('encouragement_day', models.DateField(null=True)),
                 ('created_at', models.DateTimeField(db_index=True)),
                 ('pending', models.BooleanField(default=False)),
-                ('user', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to=settings.AUTH_USER_MODEL)),
+                ('user', models.ForeignKey(db_constraint=False, on_delete=django.db.models.deletion.CASCADE, to=settings.AUTH_USER_MODEL)),
             ],
             options={
                 'constraints': [models.UniqueConstraint(fields=('user', 'occasion'), name='unique_push_occasion'), models.UniqueConstraint(fields=('user', 'encouragement_day'), name='unique_encouragement_day')],

@@ -6,7 +6,7 @@ from django.utils import timezone
 from datetime import timedelta
 from collections import defaultdict
 from contextlib import contextmanager
-from .delivery import CLAIM_LIFETIME, audience, awake, claim_day, claim_encouragement, local_now, ready_updates
+from .delivery import CLAIM_LIFETIME, audience, claim_day, claim_encouragement, ready_updates
 from hub.models import User
 from django.db.models import Min, Count, Q
 import logging
@@ -165,13 +165,7 @@ def send_push_notification_task(
 
     result = None
     for start in range(0, len(user_ids), chunk_size):
-        users = User.objects.filter(id__in=user_ids[start:start + chunk_size], is_active=True)
-        if notification_type and notification_type != 'manual':
-            now = timezone.now()
-            users = [u for u in users.select_related('profile')
-                     if awake(local_now(now, getattr(getattr(u, 'profile', None), 'timezone', None)))]
-        else:
-            users = list(users)
+        users = list(User.objects.filter(id__in=user_ids[start:start + chunk_size], is_active=True))
         if not users:
             continue
         batch = send_push_notification(

@@ -288,7 +288,6 @@ class SendTelemetryTests(BaseTestCase):
                 self.assertIn(notification_destination(data), NOTIFICATION_DESTINATIONS)
 
     def test_tasks_forward_kind_and_preserve_returns(self):
-        self.enterContext(patch('notifications.tasks.awake', return_value=True))
         result = {'sent': 1, 'failed': 0, 'invalid_tokens': []}
         with patch('notifications.tasks.send_push_notification', return_value=result) as send:
             self.assertEqual(send_push_notification_task(
