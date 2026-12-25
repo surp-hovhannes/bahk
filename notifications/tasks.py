@@ -2,7 +2,6 @@ from celery import shared_task
 from notifications.utils import send_push_notification, telemetry_task_kwargs
 from hub.models import Fast, Devotional, FastParticipation
 from hub.models import Profile
-from hub.models import Day
 from django.utils import timezone
 from datetime import timedelta
 from hub.models import User
@@ -545,7 +544,9 @@ def send_upcoming_fast_push_notification_task():
 def _ongoing_fast_batches(today):
     groups = dict(_fast_reminder_groups(Fast.objects.filter(days__date=today)))
     titles = {}
-    devotionals = Devotional.objects.filter(day__date=today, day__fast__in=groups).order_by('order', 'pk')
+    devotionals = Devotional.objects.filter(
+        day__date=today, day__fast__in=groups, language_code='en',
+    ).order_by('order', 'pk')
     for fast_id, title in devotionals.values_list('day__fast_id', 'video__title'):
         titles.setdefault(fast_id, title)
 
@@ -565,39 +566,28 @@ def send_ongoing_fast_push_notification_task():
     _queue_fast_pushes('ongoing_fast', _ongoing_fast_batches(timezone.now().date()))
 
 
+def _daily_fast_batches(today):
+    fasts = Fast.objects.filter(days__date=today).distinct()
+    by_church = {}
+    for fast in sorted(fasts, key=lambda fast: (is_weekly_fast(fast), fast.pk)):
+        by_church.setdefault(fast.church_id, fast)
+
+    weekly_churches = {pk for pk, fast in by_church.items() if is_weekly_fast(fast)}
+    profiles = Profile.objects.filter(church_id__in=by_church).exclude(
+        church_id__in=weekly_churches, include_weekly_fasts_in_notifications=False,
+    )
+    groups = {}
+    for church_id, user_id in profiles.values_list('church_id', 'user_id').iterator():
+        groups.setdefault(church_id, []).append(user_id)
+
+    for church_id, user_ids in groups.items():
+        fast = by_church[church_id]
+        yield DAILY_FAST_MESSAGE.replace('{fast_name}', fast.name, 1), _fast_push_data(fast), user_ids
+
+
 @shared_task
 def send_daily_fast_push_notification_task():
-    # query today's fast
-    today = Day.objects.filter(date=timezone.now().date()).first()
-    if not today:
-        # Log and return
-        logger.info("Push Notification: No Day entry found for today")
-        return
-        
-    today_fast = today.fast
-    if not today_fast:
-        # Log and return
-        logger.info("Push Notification: Day exists but has no associated Fast")
-        return
-        
-    # filter users who are joined to today's fast
-    users_to_notify = User.objects.filter(profile__church=today_fast.church).distinct()
-    # if fast is a weekly fast, only include users who have turned on weekly fast notifications
-    if is_weekly_fast(today_fast):
-        users_to_notify = users_to_notify.filter(profile__include_weekly_fasts_in_notifications=True)
-
-    # send push notification to each user
-    message = DAILY_FAST_MESSAGE.replace('{fast_name}', str(today_fast.name), 1)
-    data = _fast_push_data(today_fast)
-
-    if len(users_to_notify) > 0:
-        send_push_notification_task.delay(
-            message, data, list(users_to_notify.values_list('id', flat=True)),
-            'daily_fast',
-        )
-        logger.info(f'Push Notification: Fast reminder sent to {len(users_to_notify)} users for daily fasts')
-    else:
-        logger.info("Push Notification: No users to notify for daily fasts")
+    _queue_fast_pushes('daily_fast', _daily_fast_batches(timezone.now().date()))
 
 
 def _culmination_feast_batches(today):
