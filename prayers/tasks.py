@@ -19,7 +19,6 @@ from hub.services.llm_requests import anthropic_message, anthropic_text
 from hub.services.icon_match_router import match_icons
 from hub.services.icon_taxonomy_matching import assignment_current
 from icons.models import Icon
-from notifications.utils import telemetry_task_kwargs
 from prayers.clef_moderation import clef_moderation_result
 from prayers.models import Prayer, PrayerRequest, PrayerRequestPrayerLog
 
@@ -539,8 +538,6 @@ def check_expired_prayer_requests_task():
 
     Runs frequently via Celery beat to minimize delay between expiration and completion.
     """
-    from notifications.tasks import send_push_notification_task
-    from notifications.constants import PRAYER_REQUEST_COMPLETED_MESSAGE
 
     now = timezone.now()
 
@@ -555,13 +552,6 @@ def check_expired_prayer_requests_task():
             _, completed = prayer_request.complete_if_expired_with_side_effects()
             if completed:
                 count += 1
-                send_push_notification_task.delay(
-                    message=PRAYER_REQUEST_COMPLETED_MESSAGE,
-                    data={"screen": f"prayer-request/{prayer_request.id}"},
-                    user_ids=[prayer_request.requester_id],
-                    notification_type='prayer_updates',
-                    **telemetry_task_kwargs('prayer_request_completed'),
-                )
         except Exception:
             logger.exception(f"Failed to process expired prayer request {prayer_request.id}")
 

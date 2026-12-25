@@ -8,7 +8,7 @@ from django.contrib.auth.signals import user_logged_in, user_logged_out
 from django.db.models.signals import post_save, m2m_changed, pre_save
 from django.dispatch import receiver
 from hub.utils import get_user_profile_safe
-from notifications.utils import telemetry_task_kwargs
+from django.utils import timezone
 
 
 @receiver(pre_save, sender='hub.Fast')
@@ -409,29 +409,14 @@ def track_fast_participant_milestone(fast, participant_count, milestone_type="pa
 
             # Send push to all joined users for milestones of 100+
             if milestone_hit >= 100:
-                from django.contrib.auth import get_user_model
-                from notifications.tasks import send_push_notification_task
+                from notifications.tasks import queue_encouragement
                 from notifications.constants import FAST_PARTICIPANT_MILESTONE_MESSAGE
-                User = get_user_model()
-                user_ids = list(
-                    User.objects.filter(profile__fasts=fast).values_list('id', flat=True)
+
+                queue_encouragement(
+                    'fast_milestone', fast.profiles.values_list('user_id', flat=True), timezone.now(),
+                    FAST_PARTICIPANT_MILESTONE_MESSAGE.format(count=milestone_hit, fast_name=fast.name),
+                    f'fast/{fast.id}', event=f'{fast.id}:{milestone_hit}',
                 )
-                if user_ids:
-                    message = FAST_PARTICIPANT_MILESTONE_MESSAGE.format(
-                        count=milestone_hit,
-                        fast_name=fast.name,
-                    )
-                    send_push_notification_task.delay(
-                        message=message,
-                        data={'screen': f'fast/{fast.id}'},
-                        user_ids=user_ids,
-                        notification_type='encouragement',
-                        **telemetry_task_kwargs('fast_milestone'),
-                    )
-                    logger.info(
-                        f"Sent milestone push for {fast.name} ({milestone_hit} participants) "
-                        f"to {len(user_ids)} users"
-                    )
 
             return True
 

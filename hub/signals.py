@@ -237,3 +237,13 @@ def preserve_deleted_apple_identity(sender, instance, using, **kwargs):
         )
         if ciphertexts:
             preserve_revocations([ciphertexts], using=using)
+
+
+@receiver(post_save, sender=Profile)
+def cancel_held_prayer_updates(sender, instance, created, update_fields, **kwargs):
+    if created or (update_fields is not None and 'receive_prayer_updates_push_notifications' not in update_fields):
+        return
+    if not instance.receive_prayer_updates_push_notifications:
+        from notifications.models import PushDelivery
+
+        PushDelivery.objects.filter(user_id=instance.user_id, pending=True).update(pending=False)

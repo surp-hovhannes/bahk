@@ -5,9 +5,7 @@ from django.utils.translation import activate, get_language_from_request
 from rest_framework import generics
 from rest_framework.permissions import AllowAny
 
-from notifications.constants import PRAYER_REQUEST_THANKS_MESSAGE
-from notifications.tasks import send_push_notification_task
-from notifications.utils import telemetry_task_kwargs
+from notifications.delivery import record_update
 from prayers.models import Prayer, PrayerSet
 from prayers.serializers import (
     PrayerSerializer,
@@ -641,7 +639,7 @@ class PrayerRequestViewSet(viewsets.ModelViewSet):
         recipient_count = acceptances.count()
 
         # Create event
-        Event.create_event(
+        event = Event.create_event(
             event_type_code=EventType.PRAYER_REQUEST_THANKS_SENT,
             user=request.user,
             target=prayer_request,
@@ -680,16 +678,7 @@ class PrayerRequestViewSet(viewsets.ModelViewSet):
             )
 
         # Send push notifications to recipients (don't expose prayer request title in push data)
-        send_push_notification_task.delay(
-            message=PRAYER_REQUEST_THANKS_MESSAGE,
-            data={
-                'screen': f'prayer-request/{prayer_request.id}',
-                'prayer_request_id': prayer_request.id,
-            },
-            user_ids=recipient_ids,
-            notification_type='prayer_updates',
-            **telemetry_task_kwargs('prayer_thanks'),
-        )
+        record_update(prayer_request.pk, recipient_ids, thanks_id=event.pk)
 
         return Response({
             'detail': f'Thank you message sent to {recipient_count} people.',
