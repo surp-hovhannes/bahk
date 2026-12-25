@@ -12,6 +12,7 @@ from exponent_server_sdk import DeviceNotRegisteredError, PushTicket
 
 from events.event_schema import EVENT_SCHEMA_VERSION, NOTIFICATION_DESTINATIONS, NOTIFICATION_KINDS
 from events.models import Event, EventType
+from notifications.constants import NOTIFICATION_TYPE_FILTERS
 from notifications.models import DeviceToken
 from notifications.tasks import send_push_notification_task, send_push_notification_to_users_task
 from notifications.utils import EXPO_ERROR_CODES, _device_token_log_id, notification_destination, send_push_notification
@@ -40,7 +41,7 @@ class SendTelemetryTests(BaseTestCase):
 
     def send(self, **kwargs):
         return send_push_notification(
-            self.message, self.data, users=[self.user], kind='prayer_thanks', **kwargs,
+            self.message, self.data, users=[self.user], notification_type='manual', kind='prayer_thanks', **kwargs,
         )
 
     def rows(self):
@@ -251,7 +252,7 @@ class SendTelemetryTests(BaseTestCase):
     def test_unknown_kind_platform_and_oversize_payload(self):
         DeviceToken.objects.filter(pk=self.device.pk).update(device_type=None)
         self.data['private'] = 'x' * 4096
-        result = send_push_notification(self.message, self.data, users=[self.user], kind='private-kind')
+        result = send_push_notification(self.message, self.data, users=[self.user], notification_type='manual', kind='private-kind')
         self.assertEqual(result['sent'], 1)
         self.assertEqual(self.publish.call_args.args[0].data, self.data)
         row = self.rows().get()
@@ -330,6 +331,7 @@ class SendTelemetryTests(BaseTestCase):
             if isinstance(func, ast.Name) and func.id == '_queue_fast_pushes':
                 self.assertIsInstance(node.args[0], ast.Constant)
                 self.assertIn(node.args[0].value, NOTIFICATION_KINDS)
+                self.assertIn(node.args[0].value, NOTIFICATION_TYPE_FILTERS)
                 continue
             queued = isinstance(func, ast.Attribute) and func.attr in {'delay', 'apply_async'}
             if queued:
@@ -346,6 +348,18 @@ class SendTelemetryTests(BaseTestCase):
                 self.assertEqual(ast.unparse(node.func), 'send_push_notification_task.delay')
                 self.assertEqual(ast.unparse(node.args[3]), 'notification_type')
                 continue
+            if queued:
+                if func.id == 'send_push_notification_to_users_task':
+                    self.assertEqual(path.name, 'admin.py')
+                    self.assertIn('device_token_ids', {kw.arg for kw in node.keywords})
+                else:
+                    push_type = next((kw.value for kw in node.keywords if kw.arg == 'notification_type'),
+                                     node.args[3] if len(node.args) > 3 else None)
+                    self.assertIsInstance(push_type, ast.Constant, f'{path}:{node.lineno}')
+                    if path == Path(__file__).resolve().parents[1] / 'views.py':
+                        self.assertEqual(push_type.value, 'manual')
+                    else:
+                        self.assertIn(push_type.value, NOTIFICATION_TYPE_FILTERS)
             calls.append((path, node))
         return calls
 

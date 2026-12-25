@@ -18,13 +18,14 @@ class PrayerPushTests(APITestCase):
         self.sender = TestDataFactory.create_user(username='sender')
         TestDataFactory.create_profile(user=self.sender, name='Private Sender')
         self.recipient = TestDataFactory.create_user(username='recipient')
+        TestDataFactory.create_profile(user=self.recipient, receive_prayer_nudge_push_notifications=True)
         self.request = PrayerRequest.objects.create(
             requester=self.sender, title='Private {title}', description='Private details', status='approved',
         )
         self.acceptance = PrayerRequestAcceptance.objects.create(prayer_request=self.request, user=self.recipient)
         self.screen = f'prayer-request/{self.request.pk}'
 
-    @patch('notifications.tasks.send_push_notification_to_users_task.delay')
+    @patch('notifications.tasks.send_push_notification_task.delay')
     def test_completion_and_thanks_keep_personal_details_in_feed(self, delay):
         EventType.get_or_create_default_types()
         PrayerRequest.objects.filter(pk=self.request.pk).update(
@@ -51,7 +52,7 @@ class PrayerPushTests(APITestCase):
         self.assertEqual(thanks.title, 'Thank you from Private Sender')
         self.assertEqual(thanks.description, message)
 
-    @patch('notifications.tasks.send_push_notification_to_users_task.delay')
+    @patch('notifications.tasks.send_push_notification_task.delay')
     def test_evening_nudge_respects_pacific_acceptance_and_utc_prayer_cutoffs(self, delay):
         key = f'bahk:prayer_nudge:{self.recipient.pk}'
         self.addCleanup(cache.delete, key)

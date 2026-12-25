@@ -5,7 +5,7 @@ from rest_framework import status
 from unittest.mock import patch
 from exponent_server_sdk import PushTicket
 from ..models import DeviceToken
-from ..tasks import send_push_notification_to_users_task
+from ..tasks import send_push_notification_task, send_push_notification_to_users_task
 from ..views import _device_token_log_id
 from ..utils import send_push_notification
 from tests.fixtures.test_data import TestDataFactory
@@ -70,7 +70,7 @@ class DeviceTokenTests(APITestCase):
     def test_queued_sends_resolve_active_devices_after_logout(self, client):
         device = DeviceToken.objects.create(user=self.user, **self.valid_token_data)
         queued = [
-            send_push_notification_to_users_task.s('body', user_ids=[self.user.pk]),
+            send_push_notification_task.s('body', notification_type='manual', user_ids=[self.user.pk]),
             send_push_notification_to_users_task.s('body', device_token_ids=[device.pk]),
         ]
         self.assertEqual(self.unregister(device.token).status_code, 204)
@@ -87,7 +87,7 @@ class DeviceTokenTests(APITestCase):
             return {'status': 'error', 'details': {'error': 'DeviceNotRegistered'}}
 
         client.return_value.publish.side_effect = switch_accounts
-        send_push_notification('body', users=[self.user.pk])
+        send_push_notification('body', notification_type='manual', users=[self.user.pk])
         client.return_value.publish.assert_called_once()
         device.refresh_from_db()
         self.assertEqual(device.user, self.user2)
@@ -171,7 +171,7 @@ class DeviceTokenTests(APITestCase):
             publish.return_value = PushTicket(
                 push_message=None, status='ok', message=None, details=None, id='test-ticket',
             )
-            result = send_push_notification('Test notification', users=[registering_user])
+            result = send_push_notification('Test notification', notification_type='manual', users=[registering_user])
 
         publish.assert_called_once()
         self.assertEqual(publish.call_args.args[0].to, token.token)
@@ -331,7 +331,7 @@ class TestPushNotificationTests(APITestCase):
         
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         mock_send_push.delay.assert_called_once_with(
-            message='Test notification',
+            message='Test notification', notification_type='manual',
             user_ids=[self.user.id],
         )
 
@@ -341,7 +341,7 @@ class TestPushNotificationTests(APITestCase):
         response = self.client.post(reverse('notifications:test-push-notification'), {}, format='json')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         mock_send_push.delay.assert_called_once_with(
-            message='Test notification', user_ids=[self.user.id], kind='test',
+            message='Test notification', notification_type='manual', user_ids=[self.user.id], kind='test',
         )
 
     @patch('notifications.views.send_push_notification_task')
@@ -356,7 +356,7 @@ class TestPushNotificationTests(APITestCase):
         # The view doesn't check for device token existence, so it will still return 200
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         mock_send_push.delay.assert_called_once_with(
-            message='Test notification',
+            message='Test notification', notification_type='manual',
             user_ids=[self.user.id],
         )
 
@@ -368,7 +368,7 @@ class TestPushNotificationTests(APITestCase):
         
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         mock_send_push.delay.assert_called_once_with(
-            message='Test notification',
+            message='Test notification', notification_type='manual',
             user_ids=[self.user.id],
         )
 
@@ -455,7 +455,39 @@ class DeviceTokenAdminPushTests(TestCase):
         mock_send_push.assert_called_once_with(
             message='Selected device only',
             data=None,
-            users=None,
             device_token_ids=[self.selected_token.id],
-            kind='unclassified',
+            kind='unclassified', notification_type='manual',
         )
+
+    @patch('notifications.utils.PushClient')
+    def test_staff_and_test_sends_ignore_switches_with_or_without_telemetry(self, client):
+        TestDataFactory.create_profile(user=self.user, receive_prayer_updates_push_notifications=False,
+                                       receive_upcoming_fast_push_notifications=False,
+                                       receive_ongoing_fast_push_notifications=False)
+        extra = DeviceToken.objects.bulk_create([
+            DeviceToken(user=self.user, token=f'ExponentPushToken[manual-{i}]', device_type='ios')
+            for i in range(100)
+        ])
+        publish = client.return_value.publish
+        publish.return_value = {'status': 'ok'}
+        api = APIClient()
+        api.force_authenticate(self.user)
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), self.settings(NOTIFICATION_TELEMETRY_ENABLED=enabled):
+                for selected in ([self.selected_token], [self.selected_token, *extra]):
+                    publish.reset_mock()
+                    session = self.client.session
+                    session['selected_tokens'] = [device.pk for device in selected]
+                    session.save()
+                    self.client.post(reverse('admin:notifications_devicetoken_send_push'), {'message': 'Manual'})
+                    self.assertCountEqual([call.args[0].to for call in publish.call_args_list],
+                                          [device.token for device in selected])
+
+                publish.reset_mock()
+                self.client.post(reverse('admin:notifications_devicetoken_changelist'),
+                                 {'action': 'send_test_notification', '_selected_action': self.selected_token.pk})
+                self.assertEqual(publish.call_count, 102)
+                publish.reset_mock()
+                response = api.post(reverse('notifications:test-push-notification'))
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(publish.call_count, 102)

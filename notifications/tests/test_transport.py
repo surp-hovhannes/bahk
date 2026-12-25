@@ -33,7 +33,7 @@ class TransportTests(BaseTestCase):
         return PushTicket(push_message=None, status='ok', message=None, details=None, id=ticket_id)
 
     def send(self):
-        return send_push_notification('private-message', users=[self.user], kind='prayer_thanks')
+        return send_push_notification('private-message', users=[self.user], notification_type='manual', kind='prayer_thanks')
 
     def rows(self):
         return Event.objects.filter(event_type__code=EventType.NOTIFICATION_SEND)
@@ -233,7 +233,7 @@ class TransportTests(BaseTestCase):
             for i in range(count)
         ])
 
-    def assert_mid_batch_skip(self, change, notification_type=None):
+    def assert_mid_batch_skip(self, change, notification_type='manual'):
         extra, = self.add_devices(1)
         tokens = {self.device.token, extra.token}
 
