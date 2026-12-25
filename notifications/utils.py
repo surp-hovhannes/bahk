@@ -1,5 +1,5 @@
 from exponent_server_sdk import DeviceNotRegisteredError, PushClient, PushMessage, PushServerError
-from .models import DeviceToken
+from .models import DeviceToken, PushDelivery
 import hashlib
 import secrets
 import logging
@@ -216,6 +216,7 @@ def _record_send(telemetry, ticket, error):
 
 def send_push_notification(
     message, data=None, users=None, notification_type=None, device_token_ids=None, *, kind="unclassified",
+    prayer_occasion=None,
 ):
     """
     Send push notifications to specified tokens or all registered devices.
@@ -313,7 +314,9 @@ def send_push_notification(
 
         recovery = {'transient_rejections': 0, 'circuit_open': False}
 
-        # Send notifications
+        # A slow batch can cross 21:00. Only consume a prayer event at the
+        # first eligible device, then let this worker handle its other phones.
+        prayer_claims = {}
         for device in tokens:
             token = device.token
             payload, telemetry = data, None
@@ -325,6 +328,14 @@ def send_push_notification(
                 if not _still_eligible(device, notification_type):
                     result['skipped'] += 1
                     continue
+                if prayer_occasion is not None:
+                    if device.user_id not in prayer_claims:
+                        prayer_claims[device.user_id] = PushDelivery.objects.filter(
+                            user_id=device.user_id, occasion=prayer_occasion, pending=True,
+                        ).update(pending=False)
+                    if not prayer_claims[device.user_id]:
+                        result['skipped'] += 1
+                        continue
                 if event_type is not None:
                     try:
                         payload, telemetry = _prepare_telemetry(data, message, kind, destination, device)

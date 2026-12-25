@@ -6,7 +6,7 @@ from django.utils import timezone
 from datetime import timedelta
 from collections import defaultdict
 from contextlib import contextmanager
-from .delivery import audience, awake, claim_day, claim_encouragement, local_now, ready_updates, take_updates
+from .delivery import audience, awake, claim_day, claim_encouragement, local_now, ready_updates
 from hub.models import User
 from django.db.models import Min, Count, Q
 import logging
@@ -821,9 +821,9 @@ def send_prayer_acceptance_nudge_task():
 
 
 def flush_prayer_updates(occasion=None):
-    for key, claims in ready_updates(occasion).items():
+    for key, ids in ready_updates(occasion).items():
         try:
-            send_prayer_update_task.delay(occasion=key, user_ids=list(claims))
+            send_prayer_update_task.delay(occasion=key, user_ids=ids)
         except Exception:
             logger.exception('Failed to queue prayer update')
 
@@ -835,18 +835,24 @@ def send_prayer_update_task(occasion, user_ids):
     kind, request_id, _ = occasion.split(':')
     data = {'screen': f'prayer-request/{request_id}'}
     for start in range(0, len(user_ids), 100):
-        ids = take_updates(occasion, user_ids[start:start + 100])
+        pending = PushDelivery.objects.filter(occasion=occasion, user_id__in=user_ids[start:start + 100], pending=True)
+        ids = list(pending.filter(
+            user__is_active=True, user__profile__receive_prayer_updates_push_notifications=True,
+            user__device_tokens__is_active=True,
+        ).values_list('user_id', flat=True).distinct())
+        # No active device or consent. Do not retry these on every maintenance pass.
+        pending.exclude(user_id__in=ids).update(pending=False)
         if not ids:
             continue
         if kind == 'prayer_thanks':
             data['prayer_request_id'] = int(request_id)
-            send_push_notification_task(
-                message=PRAYER_REQUEST_THANKS_MESSAGE, data=data, user_ids=ids,
+            send_push_notification(
+                message=PRAYER_REQUEST_THANKS_MESSAGE, data=data, users=ids, prayer_occasion=occasion,
                 notification_type='prayer_updates', **telemetry_task_kwargs('prayer_thanks'),
             )
         else:
-            send_push_notification_task(
-                message=PRAYER_REQUEST_COMPLETED_MESSAGE, data=data, user_ids=ids,
+            send_push_notification(
+                message=PRAYER_REQUEST_COMPLETED_MESSAGE, data=data, users=ids, prayer_occasion=occasion,
                 notification_type='prayer_updates', **telemetry_task_kwargs('prayer_request_completed'),
             )
 

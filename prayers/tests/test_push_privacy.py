@@ -24,9 +24,13 @@ class PrayerPushTests(APITestCase):
         self.acceptance = PrayerRequestAcceptance.objects.create(prayer_request=self.request, user=self.recipient)
         self.screen = f'prayer-request/{self.request.pk}'
 
-    @patch('notifications.tasks.send_push_notification_task')
+    @patch('notifications.tasks.send_push_notification')
     def test_completion_and_thanks_keep_personal_details_in_feed(self, delay):
         self.enterContext(patch('django.utils.timezone.now', return_value=datetime(2026, 1, 15, 18, tzinfo=timezone.utc)))
+        from notifications.models import DeviceToken
+
+        for user in (self.sender, self.recipient):
+            DeviceToken.objects.create(user=user, token=f'ExponentPushToken[{user.pk}]', device_type='ios')
         EventType.get_or_create_default_types()
         PrayerRequest.objects.filter(pk=self.request.pk).update(
             expiration_date=django_timezone.now() - timedelta(minutes=1),

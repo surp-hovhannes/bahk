@@ -90,8 +90,11 @@ class DeliveryTests(TestCase):
         tasks.send_daily_fast_push_notification_task()
         self.delay.assert_called_once()
 
-    @patch('notifications.tasks.send_push_notification_task')
-    def test_held_events_replay_cancel_cleanup_and_delete(self, send):
+    @patch('notifications.utils.PushClient')
+    def test_held_events_replay_cancel_cleanup_and_delete(self, client):
+        DeviceToken.objects.create(user=self.profile.user, token='ExponentPushToken[held]', device_type='ios')
+        send = client.return_value.publish
+        send.return_value = {'status': 'ok'}
         self.at(21)
         with self.captureOnCommitCallbacks(execute=True):
             for event in (None, None, 10, 10, 11):
@@ -196,14 +199,39 @@ class DeliveryTests(TestCase):
         self.assertTrue(PushDelivery.objects.get().pending)
         queue.side_effect = None
         tasks.maintain_push_deliveries_task()
-        with patch('notifications.tasks.send_push_notification_task') as send:
+        DeviceToken.objects.create(user=self.profile.user, token='ExponentPushToken[retry]', device_type='ios')
+        with patch('notifications.utils.PushClient') as client:
+            client.return_value.publish.return_value = {'status': 'ok'}
             for _ in range(2):
                 tasks.send_prayer_update_task(**queue.call_args.kwargs)
-            send.assert_called_once()
+            client.return_value.publish.assert_called_once()
         with self.captureOnCommitCallbacks(execute=True):
             record_update(44, [self.uid], 19)
         self.assertEqual(queue.call_count, 2)
         self.assertFalse(PushDelivery.objects.get().pending)
+
+    @patch('notifications.utils.PushClient')
+    def test_delayed_prayer_worker_holds_both_events_until_morning(self, client):
+        for phone in (1, 2):
+            DeviceToken.objects.create(user=self.profile.user, token=f'ExponentPushToken[{phone}]', device_type='ios')
+        publish = client.return_value.publish
+        publish.return_value = {'status': 'ok'}
+        self.at(20, 59)
+        with patch('notifications.tasks.send_prayer_update_task.delay') as queue, self.captureOnCommitCallbacks(execute=True):
+            record_update(42, [self.uid])
+            record_update(42, [self.uid], 10)
+        self.assertEqual(queue.call_count, 2)
+        self.at(21, 1)
+        for call in queue.call_args_list:
+            tasks.send_prayer_update_task(**call.kwargs)
+        publish.assert_not_called()
+        self.assertEqual(PushDelivery.objects.filter(pending=True).count(), 2)
+        self.at(8, days=1)
+        tasks.maintain_push_deliveries_task()
+        for call in queue.call_args_list:
+            tasks.send_prayer_update_task(**call.kwargs)
+        self.assertEqual(publish.call_count, 4)
+        self.assertFalse(PushDelivery.objects.filter(pending=True).exists())
 
     def test_failed_group_preserves_only_published_claims(self):
         from events.models import UserActivityFeed
