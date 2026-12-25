@@ -182,6 +182,7 @@ class SendTelemetryTests(BaseTestCase):
 
     @override_settings(NOTIFICATION_TELEMETRY_ENABLED=False)
     def test_flag_off_does_not_import_events_or_prepare_telemetry(self):
+        self.create_profile(user=self.user, receive_ongoing_fast_push_notifications=True)
         original_import = builtins.__import__
 
         def without_events(name, *args, **kwargs):
@@ -419,5 +420,6 @@ class SendTelemetryTests(BaseTestCase):
         self.publish.assert_called_once()
 
     def test_notification_type_supplies_default_kind(self):
+        self.create_profile(user=self.user, receive_ongoing_fast_push_notifications=True)
         send_push_notification(self.message, self.data, users=[self.user], notification_type='culmination_feast')
         self.assertEqual(self.rows().get().data['kind'], 'culmination_feast')

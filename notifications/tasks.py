@@ -600,39 +600,18 @@ def send_daily_fast_push_notification_task():
         logger.info("Push Notification: No users to notify for daily fasts")
 
 
-@shared_task
-def send_culmination_feast_push_notification_task():
-    """
-    Send push notifications to users on the culmination feast date of their joined fasts.
-    
-    This task finds all fasts where today is the culmination feast date and sends
-    a push notification to all users who have joined those fasts. The notification
-    uses the culmination_feast_salutation if available, otherwise falls back to a
-    default message.
-    """
-    today = timezone.now().date()
-    
-    # Find all fasts where today is the culmination feast date
-    fasts_with_feast_today = Fast.objects.filter(culmination_feast_date=today)
-    
-    if not fasts_with_feast_today.exists():
-        logger.info("Push Notification: No culmination feast dates for today")
-        return
-    
-    # Process each fast with a feast today
-    for fast in fasts_with_feast_today:
-        # Skip weekly fasts; they have no culmination feast
-        if is_weekly_fast(fast):
-            logger.info(f"Push Notification: Skipping weekly fast {fast.name} for feast notifications")
-            continue
-        
-        # Get users who have joined this fast
-        users_to_notify = User.objects.filter(profile__fasts=fast).distinct()
-        
-        if not users_to_notify.exists():
-            logger.info(f"Push Notification: No users to notify for culmination feast of {fast.name}")
-            continue
-        
+def _culmination_feast_batches(today):
+    fasts = Fast.objects.filter(culmination_feast_date=today)
+    eligible = {fast.pk: fast for fast in fasts if not is_weekly_fast(fast)}
+    memberships = Profile.objects.filter(
+        fasts__in=eligible, receive_ongoing_fast_push_notifications=True,
+    ).values_list('fasts__pk', 'user_id')
+    groups = {}
+    for fast_id, user_id in memberships.iterator():
+        groups.setdefault(fast_id, []).append(user_id)
+
+    for fast_id, user_ids in groups.items():
+        fast = eligible[fast_id]
         # Determine the message content
         if fast.culmination_feast_salutation:
             message = fast.culmination_feast_salutation
@@ -647,16 +626,12 @@ def send_culmination_feast_push_notification_task():
             **_fast_push_data(fast),
             "culmination_feast": fast.culmination_feast or "",
         }
-        
-        # Send the push notification
-        send_push_notification_task.delay(
-            message, data, list(users_to_notify.values_list('id', flat=True)),
-            'culmination_feast',
-        )
-        logger.info(
-            f'Push Notification: Culmination feast notification sent to {len(users_to_notify)} users '
-            f'for {fast.name} ({fast.culmination_feast or "unnamed feast"})'
-        )
+        yield message, data, user_ids
+
+
+@shared_task
+def send_culmination_feast_push_notification_task():
+    _queue_fast_pushes('culmination_feast', _culmination_feast_batches(timezone.now().date()))
 
 
 @shared_task
