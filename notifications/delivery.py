@@ -5,6 +5,7 @@ from datetime import time, timedelta
 
 import pytz
 
+from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
 
@@ -82,6 +83,11 @@ def claim_encouragement(kind, users, now, event=None):
         local = local_now(now, zone)
         if awake(local):
             dates[uid] = local.date()
+    if dates and kind in REENGAGEMENT:
+        # Remove seven days after the last old producer stops writing these keys.
+        legacy = {f"bahk:reengagement_nudge:{uid}": uid for uid in dates}
+        for key in cache.get_many(list(legacy)):
+            dates.pop(legacy[key])
     recent = PushDelivery.objects.filter(
         user_id__in=dates, encouragement_day__isnull=False, created_at__gt=now - timedelta(days=7),
     )

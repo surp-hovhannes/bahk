@@ -187,6 +187,23 @@ class DeliveryTests(TestCase):
                 groups = audience('encouragement', start + timedelta(minutes=minute), window=window)
                 self.assertEqual(self.uid in groups.get(self.day.date(), {}), 0 <= minute < 60)
 
+    def test_legacy_cooldown_blocks_only_reengagement_until_expiry(self):
+        from django.core.cache import cache
+
+        key = f'bahk:reengagement_nudge:{self.uid}'
+        self.addCleanup(cache.delete, key)
+        cache.set(key, True, timeout=60)
+        for kind in ('nudge_inactive', 'nudge_activity_feed'):
+            tasks.queue_encouragement(kind, [self.uid], self.clock.return_value, 'test', 'activity')
+        self.delay.assert_not_called()
+        self.assertFalse(PushDelivery.objects.exists())
+        tasks.queue_encouragement('nudge_nonjoin', [self.uid], self.clock.return_value, 'test', 'activity')
+        self.delay.assert_called_once()
+        cache.delete(key)
+        self.at(11, days=1)
+        tasks.queue_encouragement('nudge_activity_feed', [self.uid], self.clock.return_value, 'test', 'activity')
+        self.assertEqual(self.delay.call_count, 2)
+
     def test_encouragement_limits(self):
         def send(kind, day, hour=12):
             self.at(hour, days=day)
