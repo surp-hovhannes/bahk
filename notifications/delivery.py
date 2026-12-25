@@ -2,7 +2,8 @@
 
 from collections import defaultdict
 from datetime import time, timedelta
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import pytz
 
 from django.db import transaction
 from django.utils import timezone
@@ -12,7 +13,7 @@ from hub.models import Profile
 from .constants import NOTIFICATION_TYPE_FILTERS
 from .models import PushDelivery
 
-PACIFIC = ZoneInfo("America/Los_Angeles")
+PACIFIC = pytz.timezone("America/Los_Angeles")
 WINDOWS = {
     "nudge_nonjoin": (time(9), time(10)),
     "nudge_inactive": (time(10), time(11)),
@@ -29,8 +30,11 @@ REENGAGEMENT = {"nudge_inactive", "nudge_activity_feed"}
 
 def local_now(now, zone):
     try:
-        tz = ZoneInfo(zone) if zone and zone != "UTC" else PACIFIC
-    except (ValueError, ZoneInfoNotFoundError, OSError):
+        # Profile validation accepts case variants and stores the original spelling.
+        tz = pytz.timezone(zone) if zone else PACIFIC
+        if tz is pytz.UTC:
+            tz = PACIFIC
+    except pytz.UnknownTimeZoneError:
         tz = PACIFIC
     return now.astimezone(tz)
 

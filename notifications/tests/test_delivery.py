@@ -37,6 +37,7 @@ class DeliveryTests(TestCase):
             for zone, hour, minute in [
                 ('America/Los_Angeles', pacific, 0), ('America/New_York', eastern, 0),
                 ('Asia/Yerevan', 4, 0), ('Asia/Kolkata', 2, 30), ('UTC', pacific, 0),
+                ('asia/tokyo', 23, 0), ('utc', pacific, 0),
                 ('', pacific, 0), (None, pacific, 0), ('bad/zone', pacific, 0),
             ]:
                 with self.subTest(zone=zone, month=month, day=day):
@@ -171,7 +172,7 @@ class DeliveryTests(TestCase):
         from bahk.celery import app
         from notifications.delivery import audience
 
-        self.profile.timezone = 'Asia/Tokyo'
+        self.profile.timezone = 'asia/tokyo'
         self.profile.save(update_fields=['timezone'])
         for hour, name, window in (
             (9, 'fast-nonjoin', 'nudge_nonjoin'),
