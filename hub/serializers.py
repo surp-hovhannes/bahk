@@ -22,10 +22,18 @@ from hub import models
 from hub.mixins import ThumbnailCacheMixin
 
 
+class OptionalPushPreferenceField(serializers.BooleanField):
+    # Older form clients omit unknown switches. Only an explicit false should disable one.
+    default_empty_html = serializers.empty
+
+
 class ProfileSerializer(serializers.ModelSerializer, ThumbnailCacheMixin):
     user_id = serializers.IntegerField(source='user.id', read_only=True)
     email = serializers.EmailField(source='user.email', read_only=True)
     thumbnail = serializers.SerializerMethodField()
+    receive_encouragement_push_notifications = OptionalPushPreferenceField(required=False)
+    receive_prayer_nudge_push_notifications = OptionalPushPreferenceField(required=False)
+    receive_prayer_updates_push_notifications = OptionalPushPreferenceField(required=False)
 
     def get_thumbnail(self, obj):
         if obj.profile_image:

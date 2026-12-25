@@ -30,6 +30,18 @@ class ProfileNotificationPreferenceTests(APITestCase):
     def test_new_profile_defaults(self):
         self.assert_preferences(self.client.get(self.url), DEFAULTS)
 
+    def test_multipart_put_preserves_omitted_preferences(self):
+        enabled = dict.fromkeys(DEFAULTS, True)
+        self.assert_preferences(self.client.patch(self.url, enabled, format="json"), enabled)
+
+        response = self.client.put(self.url, {"receive_daily_fast_push_notifications": True}, format="multipart")
+        self.assert_preferences(response, enabled)
+        self.assertTrue(self.profile.receive_daily_fast_push_notifications)
+
+        field = "receive_prayer_updates_push_notifications"
+        response = self.client.put(self.url, {field: False}, format="multipart")
+        self.assert_preferences(response, {**enabled, field: False})
+
     def test_single_field_patches_and_legacy_update(self):
         expected = DEFAULTS.copy()
         for field, default in DEFAULTS.items():
