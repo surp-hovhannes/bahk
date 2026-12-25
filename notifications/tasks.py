@@ -6,7 +6,7 @@ from hub.models import Day
 from django.utils import timezone
 from datetime import timedelta
 from hub.models import User
-from django.db.models import OuterRef, Subquery, Count, Q
+from django.db.models import Min, Count, Q
 from django.core.cache import cache
 import logging
 import time
@@ -495,88 +495,75 @@ def _fast_push_data(fast):
     return {"screen": f"fast/{fast.id}", "fast_id": fast.id, "fast_name": fast.name}
 
 
+def _fast_reminder_groups(fasts):
+    """Choose one eligible membership per user, preferring non-weekly fasts then lower IDs."""
+    candidates = {fast.pk: fast for fast in fasts}
+    weekly = {pk for pk, fast in candidates.items() if is_weekly_fast(fast)}
+    memberships = Profile.objects.filter(fasts__in=candidates).values_list(
+        'user_id', 'fasts__pk', 'include_weekly_fasts_in_notifications',
+    )
+    choices = {}
+    for user_id, fast_id, opted_in in memberships.iterator():
+        if fast_id in weekly and not opted_in:
+            continue
+        rank = (fast_id in weekly, fast_id)
+        if user_id not in choices or rank < choices[user_id]:
+            choices[user_id] = rank
+
+    groups = {}
+    for user_id, (_, fast_id) in choices.items():
+        groups.setdefault(fast_id, []).append(user_id)
+    for fast_id, user_ids in groups.items():
+        yield candidates[fast_id], user_ids
+
+
+def _queue_fast_pushes(notification_type, batches):
+    failed = []
+    for message, data, user_ids in batches:
+        try:
+            send_push_notification_task.delay(message, data, user_ids, notification_type)
+        except Exception:
+            failed.append(data['fast_id'])
+            logger.exception('Failed to queue %s for fast %s', notification_type, data['fast_id'])
+        else:
+            logger.info('Queued %s for fast %s for %s users', notification_type, data['fast_id'], len(user_ids))
+    # Retrying this task would also replay the successful groups.
+    if failed:
+        raise RuntimeError(f'Failed to queue {notification_type} for fast IDs {failed}')
+
+
 @shared_task
 def send_upcoming_fast_push_notification_task():
-    tomorrow = timezone.now().date() + timedelta(days=2)
-    three_days_from_now = tomorrow + timedelta(days=3)
+    target = timezone.now().date() + timedelta(days=3)
+    fasts = Fast.objects.annotate(first_day=Min('days__date')).filter(first_day=target)
+    _queue_fast_pushes('upcoming_fast', (
+        (UPCOMING_FAST_MESSAGE.replace('{fast_name}', fast.name, 1), _fast_push_data(fast), user_ids)
+        for fast, user_ids in _fast_reminder_groups(fasts)
+    ))
 
-    # Subquery to find the next fast for each profile within the next three days
-    next_fast_subquery = Day.objects.filter(
-        fast__profiles__id=OuterRef('pk'),
-        date__gt=tomorrow,
-        date__lt=three_days_from_now
-    ).order_by('date').values('fast__id')[:1]
 
-    # Filter profiles based on the subquery
-    profiles = Profile.objects.annotate(
-        next_fast_id=Subquery(next_fast_subquery)
-    ).filter(next_fast_id__isnull=False)
+def _ongoing_fast_batches(today):
+    groups = dict(_fast_reminder_groups(Fast.objects.filter(days__date=today)))
+    titles = {}
+    devotionals = Devotional.objects.filter(day__date=today, day__fast__in=groups).order_by('order', 'pk')
+    for fast_id, title in devotionals.values_list('day__fast_id', 'video__title'):
+        titles.setdefault(fast_id, title)
 
-    # Get the upcoming fasts
-    upcoming_fasts = Fast.objects.filter(id__in=profiles.values('next_fast_id'))
-
-    if upcoming_fasts:
-        upcoming_fast_to_display = upcoming_fasts[0]
-        # Get the users associated with the upcoming fasts
-        users_to_notify = User.objects.filter(profile__in=profiles)
-        # if upcoming fast is a weekly fast, only include users who have turned on weekly fast notifications
-        if is_weekly_fast(upcoming_fast_to_display):
-            users_to_notify = users_to_notify.filter(profile__include_weekly_fasts_in_notifications=True)
-
-        message = UPCOMING_FAST_MESSAGE.replace('{fast_name}', str(upcoming_fast_to_display.name), 1)
-        data = _fast_push_data(upcoming_fast_to_display)
-
-        if len(users_to_notify) > 0:
-            send_push_notification_task.delay(
-                message, data, list(users_to_notify.values_list('id', flat=True)),
-                'upcoming_fast',
-            )
-            logger.info(f'Push Notification: Fast reminder sent to {len(users_to_notify)} users for upcoming fasts')
+    for fast, user_ids in groups.items():
+        title = titles.get(fast.pk)
+        if title:
+            message = ONGOING_FAST_WITH_DEVOTIONAL_MESSAGE.replace(
+                '{fast_name}', fast.name, 1
+            ).replace('{devotional_title}', title, 1)
         else:
-            logger.info("Push Notification: No users to notify for upcoming fasts")
-    else:
-        logger.info("Push Notification: No upcoming fasts found")
+            message = ONGOING_FAST_MESSAGE.replace('{fast_name}', fast.name, 1)
+        yield message, _fast_push_data(fast), user_ids
+
 
 @shared_task
 def send_ongoing_fast_push_notification_task():
-    # query ongoing fasts
-    ongoing_fasts = Fast.objects.filter(days__date=timezone.now().date())
+    _queue_fast_pushes('ongoing_fast', _ongoing_fast_batches(timezone.now().date()))
 
-    if ongoing_fasts:
-        ongoing_fast_to_display = ongoing_fasts[0] 
-        # filter users who are joined to ongoing fasts
-        users_to_notify = User.objects.filter(profile__fasts__in=ongoing_fasts).distinct()
-        # if fast is a weekly fast, only include users who have turned on weekly fast notifications
-        if is_weekly_fast(ongoing_fast_to_display):
-            users_to_notify = users_to_notify.filter(profile__include_weekly_fasts_in_notifications=True)
-            
-        # Check if there's a devotional for today
-        today_devotional = Devotional.objects.filter(
-            day__date=timezone.now().date(),
-            day__fast=ongoing_fast_to_display
-        ).first()
-        
-        # Choose message based on whether there's a devotional
-        if today_devotional and today_devotional.video and today_devotional.video.title:
-            message = ONGOING_FAST_WITH_DEVOTIONAL_MESSAGE.replace(
-                '{fast_name}', str(ongoing_fast_to_display.name), 1
-            ).replace(
-                '{devotional_title}', str(today_devotional.video.title), 1
-            )
-        else:
-            message = ONGOING_FAST_MESSAGE.replace('{fast_name}', str(ongoing_fast_to_display.name), 1)
-        data = _fast_push_data(ongoing_fast_to_display)
-
-        if len(users_to_notify) > 0:
-            send_push_notification_task.delay(
-                message, data, list(users_to_notify.values_list('id', flat=True)),
-                'ongoing_fast',
-            )
-            logger.info(f'Push Notification: Fast reminder sent to {len(users_to_notify)} users for ongoing fasts')
-        else:
-            logger.info("Push Notification: No users to notify for ongoing fasts")
-    else:
-        logger.info("Push Notification: No ongoing fasts found")
 
 @shared_task
 def send_daily_fast_push_notification_task():
