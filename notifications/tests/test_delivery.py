@@ -237,6 +237,75 @@ class DeliveryTests(TestCase):
         tasks.send_push_notification_task('test', {}, [self.uid], 'daily_fast')
         self.assertEqual(publish.call_count, 4)
 
+    def queue_daily(self):
+        """Queue today's push for one person with two phones, and return the worker's job."""
+        fast = Factory.create_fast(church=self.profile.church)
+        fast.days.create(date=self.day.date(), church=fast.church)
+        for i in range(2):
+            DeviceToken.objects.create(user=self.profile.user, device_type='ios', token=f'ExponentPushToken[q{i}]')
+        tasks.send_daily_fast_push_notification_task()
+        return self.delay.call_args
+
+    @patch('notifications.utils.PushClient')
+    def test_repeated_job_sends_once_to_each_phone(self, client):
+        client.return_value.publish.return_value = {'status': 'ok'}
+        job = self.queue_daily()
+        for _ in range(2):
+            tasks.send_push_notification_task(*job.args, **job.kwargs)
+        self.assertEqual(client.return_value.publish.call_count, 2)
+
+    @patch('notifications.utils.PushClient')
+    def test_backlogged_job_is_dropped(self, client):
+        client.return_value.publish.return_value = {'status': 'ok'}
+        job = self.queue_daily()
+        for hour, days in ((9, 0), (8, 1)):
+            self.at(hour, 1, days)
+            tasks.send_push_notification_task(*job.args, **job.kwargs)
+        client.return_value.publish.assert_not_called()
+
+    @patch('notifications.utils.PushClient')
+    def test_job_accepted_despite_a_queue_error_cannot_send_twice(self, client):
+        client.return_value.publish.return_value = {'status': 'ok'}
+        self.delay.side_effect = OSError('no reply from the queue')
+        with self.assertLogs('notifications.tasks', level='ERROR'), self.assertRaises(RuntimeError):
+            self.queue_daily()
+        self.delay.side_effect = None
+        self.at(8, 15)
+        tasks.send_daily_fast_push_notification_task()
+        self.assertEqual(self.delay.call_count, 2)
+        for job in self.delay.call_args_list:
+            tasks.send_push_notification_task(*job.args, **job.kwargs)
+        self.assertEqual(client.return_value.publish.call_count, 2)
+
+    @patch('notifications.utils.PushClient')
+    def test_queue_error_after_the_worker_sent_keeps_the_record(self, client):
+        client.return_value.publish.return_value = {'status': 'ok'}
+
+        def send_then_fail(*args, **kwargs):
+            tasks.send_push_notification_task(*args, **kwargs)
+            raise OSError('no reply from the queue')
+
+        self.delay.side_effect = send_then_fail
+        with self.assertLogs('notifications.tasks', level='ERROR'), self.assertRaises(RuntimeError):
+            self.queue_daily()
+        self.delay.side_effect = None
+        self.at(8, 15)
+        tasks.send_daily_fast_push_notification_task()
+        self.delay.assert_called_once()
+        self.assertEqual(client.return_value.publish.call_count, 2)
+
+    @patch('notifications.utils.PushClient')
+    def test_prayer_setting_and_maintenance_leave_a_queued_fast_push_alone(self, client):
+        client.return_value.publish.return_value = {'status': 'ok'}
+        job = self.queue_daily()
+        self.profile.receive_prayer_updates_push_notifications = False
+        self.profile.save(update_fields=['receive_prayer_updates_push_notifications'])
+        with patch('notifications.tasks.send_prayer_update_task.delay') as queue:
+            tasks.maintain_push_deliveries_task()
+            queue.assert_not_called()
+        tasks.send_push_notification_task(*job.args, **job.kwargs)
+        self.assertEqual(client.return_value.publish.call_count, 2)
+
     @patch('notifications.tasks.send_prayer_update_task.delay')
     def test_failed_publication_cannot_undo_opt_out(self, queue):
         request_id = self.prayer_request().pk

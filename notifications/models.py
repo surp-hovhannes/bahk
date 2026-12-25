@@ -295,7 +295,11 @@ class PromoEmailImage(models.Model):
 
 
 class PushDelivery(models.Model):
-    """A claimed occasion or a pending prayer update. Never store push copy."""
+    """One push occasion per person. Never store push copy.
+
+    pending means not sent yet. The sender clears it just before the first phone,
+    so a repeated or replaced job finds nothing to send.
+    """
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)

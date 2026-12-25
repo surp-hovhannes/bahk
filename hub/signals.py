@@ -244,6 +244,9 @@ def cancel_held_prayer_updates(sender, instance, created, update_fields, **kwarg
     if created or (update_fields is not None and 'receive_prayer_updates_push_notifications' not in update_fields):
         return
     if not instance.receive_prayer_updates_push_notifications:
+        from notifications.delivery import PRAYER_UPDATES
         from notifications.models import PushDelivery
 
-        PushDelivery.objects.filter(user_id=instance.user_id, pending=True).update(pending=False)
+        PushDelivery.objects.filter(
+            user_id=instance.user_id, pending=True, kind__in=PRAYER_UPDATES,
+        ).update(pending=False)

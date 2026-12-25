@@ -6,7 +6,7 @@ from django.utils import timezone
 from datetime import timedelta
 from collections import defaultdict
 from contextlib import contextmanager
-from .delivery import audience, awake, claim_day, claim_encouragement, local_now, ready_updates
+from .delivery import CLAIM_LIFETIME, audience, awake, claim_day, claim_encouragement, local_now, ready_updates
 from hub.models import User
 from django.db.models import Min, Count, Q
 import logging
@@ -123,7 +123,9 @@ def send_post_fast_encouragement_task(completed_on=None):
 
 
 @shared_task
-def send_push_notification_task(message, data=None, user_ids=None, notification_type=None, *, kind="unclassified"):
+def send_push_notification_task(
+    message, data=None, user_ids=None, notification_type=None, *, kind="unclassified", claim_ids=None,
+):
     """
     Send push notifications to a list of users by their IDs.
 
@@ -135,6 +137,7 @@ def send_push_notification_task(message, data=None, user_ids=None, notification_
         data (dict, optional): Additional data payload.
         user_ids (list, optional): List of user IDs to send to.
         notification_type (str): Registered preference type or 'manual'.
+        claim_ids (list, optional): PushDelivery IDs. Only people with a recent unsent claim get the push.
     """
     from django.contrib.auth import get_user_model
     User = get_user_model()
@@ -142,6 +145,16 @@ def send_push_notification_task(message, data=None, user_ids=None, notification_
     if not user_ids:
         logger.warning("send_push_notification_task called with no user_ids")
         return
+
+    claims = None
+    if claim_ids is not None:
+        claims = dict(PushDelivery.objects.filter(
+            pk__in=claim_ids, pending=True, created_at__gt=timezone.now() - CLAIM_LIFETIME,
+        ).values_list('user_id', 'pk'))
+        user_ids = [uid for uid in user_ids if uid in claims]
+        if not user_ids:
+            logger.warning("send_push_notification_task: claims already used or too old")
+            return
 
     # Keep the old bulk sender's receipt/telemetry flush boundary. Fast and
     # weekly jobs retain their existing call-wide transport recovery budget.
@@ -162,7 +175,7 @@ def send_push_notification_task(message, data=None, user_ids=None, notification_
         if not users:
             continue
         batch = send_push_notification(
-            message=message, data=data, users=users, notification_type=notification_type, kind=kind,
+            message=message, data=data, users=users, notification_type=notification_type, kind=kind, claims=claims,
         )
         if result is None:
             result = batch
@@ -540,8 +553,14 @@ def release_on_failure(ids):
     try:
         yield
     except Exception:
-        PushDelivery.objects.filter(pk__in=ids).delete()
+        # The queue may have taken the job anyway. If its worker already sent, keep
+        # the claim. Otherwise that job finds no claim, and a later run can retry.
+        PushDelivery.objects.filter(pk__in=ids, pending=True).delete()
         raise
+
+
+def _claim_ids(claims):
+    return [str(pk) for pk in claims.values()]
 
 
 def _queue_fast_pushes(notification_type, batches):
@@ -554,7 +573,9 @@ def _queue_fast_pushes(notification_type, batches):
                 continue
             try:
                 with release_on_failure(claims.values()):
-                    send_push_notification_task.delay(message, data, list(claims), notification_type)
+                    send_push_notification_task.delay(
+                        message, data, list(claims), notification_type, claim_ids=_claim_ids(claims),
+                    )
             except Exception:
                 failed.append(data['fast_id'])
                 logger.exception('Failed to queue %s for fast %s', notification_type, data['fast_id'])
@@ -676,21 +697,24 @@ def send_weekly_prayer_request_push_notification_task():
         counts = {uid: total - accepted.get(uid, 0) for uid in users if accepted.get(uid, 0) < total}
         claims = claim_day('weekly_prayer_requests', day, counts, now)
         with release_on_failure(claims.values()):
-            for count, ids in claimed_groups(claims, counts):
+            for count, group in claimed_groups(claims, counts):
                 message = WEEKLY_PRAYER_REQUEST_MESSAGE.format(
                     count=count, verb='is' if count == 1 else 'are', plural_suffix='' if count == 1 else 's',
                 )
-                send_push_notification_task.delay(message, {'screen': 'prayer-requests'}, ids, 'weekly_prayer_requests')
+                send_push_notification_task.delay(
+                    message, {'screen': 'prayer-requests'}, list(group), 'weekly_prayer_requests',
+                    claim_ids=_claim_ids(group),
+                )
 
 
 def claimed_groups(claims, keys):
     """Group after bulk claiming. On failure release this and all unqueued groups."""
-    groups = defaultdict(list)
-    for uid in claims:
-        groups[keys[uid]].append(uid)
-    for key, ids in groups.items():
-        yield key, ids
-        for uid in ids:
+    groups = defaultdict(dict)
+    for uid, pk in claims.items():
+        groups[keys[uid]][uid] = pk
+    for key, group in groups.items():
+        yield key, group
+        for uid in group:
             del claims[uid]
 
 
@@ -741,7 +765,7 @@ def queue_encouragement(kind, users, now, message, screen, event=None):
         with release_on_failure(claims.values()):
             send_push_notification_task.delay(
                 message=message, data={'screen': screen}, user_ids=list(claims),
-                notification_type='encouragement', **telemetry_task_kwargs(kind),
+                claim_ids=_claim_ids(claims), notification_type='encouragement', **telemetry_task_kwargs(kind),
             )
 
 
@@ -779,10 +803,11 @@ def send_activity_feed_nudge_task():
     counts = dict(users.values_list('pk', 'unread_count'))
     claims = claim_encouragement('nudge_activity_feed', counts, now)
     with release_on_failure(claims.values()):
-        for count, ids in claimed_groups(claims, counts):
+        for count, group in claimed_groups(claims, counts):
             send_push_notification_task.delay(
                 message=ACTIVITY_FEED_NUDGE_MESSAGE.format(count=count), data={'screen': 'activity'},
-                user_ids=ids, notification_type='encouragement', **telemetry_task_kwargs('nudge_activity_feed'),
+                user_ids=list(group), claim_ids=_claim_ids(group),
+                notification_type='encouragement', **telemetry_task_kwargs('nudge_activity_feed'),
             )
 
 
@@ -812,10 +837,10 @@ def send_prayer_acceptance_nudge_task():
             for uid, ids in by_user.items()
         }
         with release_on_failure(claims.values()):
-            for (count, screen), ids in claimed_groups(claims, keys):
+            for (count, screen), group in claimed_groups(claims, keys):
                 message = PRAYER_NUDGE_SINGLE_MESSAGE if count == 1 else PRAYER_NUDGE_MULTIPLE_MESSAGE.format(count=count)
                 send_push_notification_task.delay(
-                    message=message, data={'screen': screen}, user_ids=ids,
+                    message=message, data={'screen': screen}, user_ids=list(group), claim_ids=_claim_ids(group),
                     notification_type='prayer_nudge', **telemetry_task_kwargs('nudge_prayer_acceptance'),
                 )
 
@@ -850,15 +875,16 @@ def send_prayer_update_task(occasion, user_ids):
         pending.exclude(user_id__in=ids).update(pending=False)
         if not ids:
             continue
+        claims = dict(pending.filter(user_id__in=ids).values_list('user_id', 'pk'))
         if kind == 'prayer_thanks':
             data['prayer_request_id'] = int(request_id)
             send_push_notification(
-                message=PRAYER_REQUEST_THANKS_MESSAGE, data=data, users=ids, prayer_occasion=occasion,
+                message=PRAYER_REQUEST_THANKS_MESSAGE, data=data, users=ids, claims=claims,
                 notification_type='prayer_updates', **telemetry_task_kwargs('prayer_thanks'),
             )
         else:
             send_push_notification(
-                message=PRAYER_REQUEST_COMPLETED_MESSAGE, data=data, users=ids, prayer_occasion=occasion,
+                message=PRAYER_REQUEST_COMPLETED_MESSAGE, data=data, users=ids, claims=claims,
                 notification_type='prayer_updates', **telemetry_task_kwargs('prayer_request_completed'),
             )
 

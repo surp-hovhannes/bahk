@@ -216,7 +216,7 @@ def _record_send(telemetry, ticket, error):
 
 def send_push_notification(
     message, data=None, users=None, notification_type=None, device_token_ids=None, *, kind="unclassified",
-    prayer_occasion=None,
+    claims=None,
 ):
     """
     Send push notifications to specified tokens or all registered devices.
@@ -233,6 +233,7 @@ def send_push_notification(
         notification_type (str): A registered preference type or 'manual' for staff and test sends.
         device_token_ids (list, optional): List of specific DeviceToken IDs to send to.
         kind (str, optional): Telemetry kind; independent of preference filtering.
+        claims (dict, optional): PushDelivery ID by user ID. Each is used up once, before that user's first phone.
     
     Returns:
         dict: Contains success status and details about sent/failed notifications
@@ -314,9 +315,9 @@ def send_push_notification(
 
         recovery = {'transient_rejections': 0, 'circuit_open': False}
 
-        # A slow batch can cross 21:00. Only consume a prayer event at the
-        # first eligible device, then let this worker handle its other phones.
-        prayer_claims = {}
+        # A slow batch can cross 21:00. Only use up a claim at the first
+        # eligible device, then let this worker handle its other phones.
+        claimed = {}
         for device in tokens:
             token = device.token
             payload, telemetry = data, None
@@ -328,12 +329,12 @@ def send_push_notification(
                 if not _still_eligible(device, notification_type):
                     result['skipped'] += 1
                     continue
-                if prayer_occasion is not None:
-                    if device.user_id not in prayer_claims:
-                        prayer_claims[device.user_id] = PushDelivery.objects.filter(
-                            user_id=device.user_id, occasion=prayer_occasion, pending=True,
+                if claims is not None:
+                    if device.user_id not in claimed:
+                        claimed[device.user_id] = PushDelivery.objects.filter(
+                            pk=claims.get(device.user_id), pending=True,
                         ).update(pending=False)
-                    if not prayer_claims[device.user_id]:
+                    if not claimed[device.user_id]:
                         result['skipped'] += 1
                         continue
                 if event_type is not None:

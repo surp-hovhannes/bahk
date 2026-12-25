@@ -9,7 +9,11 @@ from day one. Keep the shared cache intact.
 
 Apply notifications.0008 before starting new code. Replace all workers before
 starting new beat or resuming producers. Old workers lack the prayer update
-task and old producers bypass delivery claims.
+task and reject the new claim_ids argument, and old producers bypass delivery
+claims. New workers still send jobs that old producers queued.
+
+A scheduled push that waits more than an hour in the queue is dropped, so do
+not resume producers until workers are running.
 
 ## Required database schedule changes at go-live
 

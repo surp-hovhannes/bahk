@@ -26,6 +26,9 @@ WINDOWS = {
     "prayer_nudge": (time(19), time(20, 30)),
     "weekly_prayer_requests": (time(18), time(20)),
 }
+# A scheduled push still queued after this long is dropped, not sent late.
+CLAIM_LIFETIME = timedelta(hours=1)
+PRAYER_UPDATES = ("prayer_thanks", "prayer_request_completed")
 REENGAGEMENT = {"nudge_inactive", "nudge_activity_feed"}
 
 
@@ -67,7 +70,7 @@ def insert_claims(rows):
 
 def claim_day(kind, day, users, now):
     return insert_claims([
-        PushDelivery(user_id=uid, kind=kind, occasion=f"{kind}:{day}", created_at=now)
+        PushDelivery(user_id=uid, kind=kind, occasion=f"{kind}:{day}", created_at=now, pending=True)
         for uid in sorted(users)
     ])
 
@@ -98,7 +101,7 @@ def claim_encouragement(kind, users, now, event=None):
             dates.pop(uid, None)
     return insert_claims([
         PushDelivery(user_id=uid, kind=kind, occasion=f"{kind}:{event or day}",
-                     encouragement_day=day, created_at=now)
+                     encouragement_day=day, created_at=now, pending=True)
         for uid, day in dates.items()
     ])
 
@@ -134,7 +137,7 @@ def cancel_prayer_updates(request_id):
 
 def ready_updates(occasion=None):
     """Only the consuming worker clears pending. A broker failure needs no repair."""
-    pending = PushDelivery.objects.filter(pending=True)
+    pending = PushDelivery.objects.filter(pending=True, kind__in=PRAYER_UPDATES)
     if occasion:
         pending = pending.filter(occasion=occasion)
     now = timezone.now()
