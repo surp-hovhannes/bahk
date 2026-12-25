@@ -90,7 +90,8 @@ class DeliveryTests(TestCase):
         tasks.send_daily_fast_push_notification_task()
         self.delay.assert_called_once()
 
-    def test_held_events_replay_cancel_cleanup_and_delete(self):
+    @patch('notifications.tasks.send_push_notification_task')
+    def test_held_events_replay_cancel_cleanup_and_delete(self, send):
         self.at(21)
         with self.captureOnCommitCallbacks(execute=True):
             for event in (None, None, 10, 10, 11):
@@ -98,11 +99,11 @@ class DeliveryTests(TestCase):
         self.assertEqual(PushDelivery.objects.filter(pending=True).count(), 3)
         self.at(7, 59, 1)
         tasks.maintain_push_deliveries_task()
-        self.delay.assert_not_called()
+        send.assert_not_called()
         self.at(8, days=1)
         tasks.maintain_push_deliveries_task()
         tasks.maintain_push_deliveries_task()
-        self.assertEqual(self.delay.call_count, 3)
+        self.assertEqual(send.call_count, 3)
         self.at(22, days=1)
         for event in (None, 12):
             record_update(43, [self.uid], event)
@@ -111,7 +112,7 @@ class DeliveryTests(TestCase):
             self.profile.save(update_fields=['receive_prayer_updates_push_notifications'])
         self.at(8, days=2)
         tasks.maintain_push_deliveries_task()
-        self.assertEqual(self.delay.call_count, 3)
+        self.assertEqual(send.call_count, 3)
         self.at(22, days=31)
         tasks.maintain_push_deliveries_task()
         self.assertEqual(PushDelivery.objects.count(), 2)
@@ -171,16 +172,37 @@ class DeliveryTests(TestCase):
         tasks.send_push_notification_task('test', {}, [self.uid], 'daily_fast')
         self.assertEqual(publish.call_count, 4)
 
-    def test_failed_update_retries_and_replay_stays_suppressed(self):
-        self.delay.side_effect = OSError('queue unavailable')
+    @patch('notifications.tasks.send_prayer_update_task.delay')
+    def test_failed_publication_cannot_undo_opt_out(self, queue):
+        def cancel(**kwargs):
+            for value in (False, True):
+                self.profile.receive_prayer_updates_push_notifications = value
+                self.profile.save(update_fields=['receive_prayer_updates_push_notifications'])
+            raise OSError('queue unavailable')
+
+        queue.side_effect = cancel
+        with self.assertLogs('notifications.tasks', level='ERROR'), self.captureOnCommitCallbacks(execute=True):
+            record_update(44, [self.uid], 19)
+        queue.side_effect = None
+        tasks.maintain_push_deliveries_task()
+        queue.assert_called_once()
+        self.assertFalse(PushDelivery.objects.get().pending)
+
+    @patch('notifications.tasks.send_prayer_update_task.delay')
+    def test_failed_update_retries_and_replay_stays_suppressed(self, queue):
+        queue.side_effect = OSError('queue unavailable')
         with self.assertLogs('notifications.tasks', level='ERROR'), self.captureOnCommitCallbacks(execute=True):
             record_update(44, [self.uid], 19)
         self.assertTrue(PushDelivery.objects.get().pending)
-        self.delay.side_effect = None
+        queue.side_effect = None
         tasks.maintain_push_deliveries_task()
+        with patch('notifications.tasks.send_push_notification_task') as send:
+            for _ in range(2):
+                tasks.send_prayer_update_task(**queue.call_args.kwargs)
+            send.assert_called_once()
         with self.captureOnCommitCallbacks(execute=True):
             record_update(44, [self.uid], 19)
-        self.assertEqual(self.delay.call_count, 2)
+        self.assertEqual(queue.call_count, 2)
         self.assertFalse(PushDelivery.objects.get().pending)
 
     def test_failed_group_preserves_only_published_claims(self):

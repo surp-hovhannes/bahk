@@ -112,21 +112,32 @@ def record_update(request_id, users, thanks_id=None):
             transaction.on_commit(lambda: flush_prayer_updates(occasion), robust=True)
 
 
-@transaction.atomic
-def take_updates(occasion=None):
-    pending = PushDelivery.objects.select_for_update(of=("self",)).filter(pending=True)
+def ready_updates(occasion=None):
+    """Only the consuming worker clears pending. A broker failure needs no repair."""
+    pending = PushDelivery.objects.filter(pending=True)
     if occasion:
         pending = pending.filter(occasion=occasion)
     now = timezone.now()
     groups = defaultdict(dict)
-    taken = []
+    cancelled = []
     for row in pending.select_related("user__profile").order_by("pk"):
         profile = getattr(row.user, "profile", None)
         if row.user.is_active and profile and profile.receive_prayer_updates_push_notifications:
             if not awake(local_now(now, profile.timezone)):
                 continue
             groups[row.occasion][row.user_id] = row.pk
+            continue
         # Keep a tombstone for cancelled events so replay cannot resurrect them.
-        taken.append(row.pk)
-    PushDelivery.objects.filter(pk__in=taken).update(pending=False)
+        cancelled.append(row.pk)
+    PushDelivery.objects.filter(pk__in=cancelled).update(pending=False)
     return groups
+
+
+@transaction.atomic
+def take_updates(occasion, ids):
+    rows = PushDelivery.objects.select_for_update().filter(
+        occasion=occasion, user_id__in=ids, pending=True,
+    ).order_by('pk')
+    claims = dict(rows.values_list('user_id', 'pk'))
+    PushDelivery.objects.filter(pk__in=claims.values()).update(pending=False)
+    return list(claims)

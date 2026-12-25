@@ -6,7 +6,7 @@ from django.utils import timezone
 from datetime import timedelta
 from collections import defaultdict
 from contextlib import contextmanager
-from .delivery import audience, awake, claim_day, claim_encouragement, local_now, take_updates
+from .delivery import audience, awake, claim_day, claim_encouragement, local_now, ready_updates, take_updates
 from hub.models import User
 from django.db.models import Min, Count, Q
 import logging
@@ -821,26 +821,34 @@ def send_prayer_acceptance_nudge_task():
 
 
 def flush_prayer_updates(occasion=None):
+    for key, claims in ready_updates(occasion).items():
+        try:
+            send_prayer_update_task.delay(occasion=key, user_ids=list(claims))
+        except Exception:
+            logger.exception('Failed to queue prayer update')
+
+
+@shared_task
+def send_prayer_update_task(occasion, user_ids):
     from .constants import PRAYER_REQUEST_THANKS_MESSAGE, PRAYER_REQUEST_COMPLETED_MESSAGE
 
-    for key, claims in take_updates(occasion).items():
-        kind, request_id, _ = key.split(':')
-        data = {'screen': f'prayer-request/{request_id}'}
-        try:
-            if kind == 'prayer_thanks':
-                data['prayer_request_id'] = int(request_id)
-                send_push_notification_task.delay(
-                    message=PRAYER_REQUEST_THANKS_MESSAGE, data=data, user_ids=list(claims),
-                    notification_type='prayer_updates', **telemetry_task_kwargs('prayer_thanks'),
-                )
-            else:
-                send_push_notification_task.delay(
-                    message=PRAYER_REQUEST_COMPLETED_MESSAGE, data=data, user_ids=list(claims),
-                    notification_type='prayer_updates', **telemetry_task_kwargs('prayer_request_completed'),
-                )
-        except Exception:
-            PushDelivery.objects.filter(pk__in=claims.values()).update(pending=True)
-            logger.exception('Failed to queue prayer update')
+    kind, request_id, _ = occasion.split(':')
+    data = {'screen': f'prayer-request/{request_id}'}
+    for start in range(0, len(user_ids), 100):
+        ids = take_updates(occasion, user_ids[start:start + 100])
+        if not ids:
+            continue
+        if kind == 'prayer_thanks':
+            data['prayer_request_id'] = int(request_id)
+            send_push_notification_task(
+                message=PRAYER_REQUEST_THANKS_MESSAGE, data=data, user_ids=ids,
+                notification_type='prayer_updates', **telemetry_task_kwargs('prayer_thanks'),
+            )
+        else:
+            send_push_notification_task(
+                message=PRAYER_REQUEST_COMPLETED_MESSAGE, data=data, user_ids=ids,
+                notification_type='prayer_updates', **telemetry_task_kwargs('prayer_request_completed'),
+            )
 
 
 @shared_task

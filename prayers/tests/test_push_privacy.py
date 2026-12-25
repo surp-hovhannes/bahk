@@ -24,7 +24,7 @@ class PrayerPushTests(APITestCase):
         self.acceptance = PrayerRequestAcceptance.objects.create(prayer_request=self.request, user=self.recipient)
         self.screen = f'prayer-request/{self.request.pk}'
 
-    @patch('notifications.tasks.send_push_notification_task.delay')
+    @patch('notifications.tasks.send_push_notification_task')
     def test_completion_and_thanks_keep_personal_details_in_feed(self, delay):
         self.enterContext(patch('django.utils.timezone.now', return_value=datetime(2026, 1, 15, 18, tzinfo=timezone.utc)))
         EventType.get_or_create_default_types()
