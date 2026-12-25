@@ -45,8 +45,8 @@ class FastReminderTests(TestCase):
     def setUp(self):
         self.now = timezone.now()
 
-    def fast(self, name, offsets=(0,)):
-        fast = TestDataFactory.create_fast(name=name)
+    def fast(self, name, offsets=(0,), church=None):
+        fast = TestDataFactory.create_fast(name=name, church=church)
         for offset in offsets:
             fast.days.create(date=self.now.date() + timedelta(days=offset), church=fast.church)
         return fast
@@ -77,7 +77,7 @@ class FastReminderTests(TestCase):
         self.upcoming()
         delay.assert_not_called()
 
-    def assert_groups(self, delay, expected):
+    def assert_groups(self, delay, expected, daily=False):
         self.assertEqual(delay.call_count, len(expected))
         calls = {call.args[1]['fast_id']: call.args for call in delay.call_args_list}
         for fast, users in expected.items():
@@ -85,7 +85,10 @@ class FastReminderTests(TestCase):
             self.assertCountEqual(user_ids, users)
             self.assertEqual(data['screen'], f'fast/{fast.pk}')
             self.assertEqual(data['fast_name'], fast.name)
-            self.assertIn(fast.name, message)
+            if daily:
+                self.assertEqual((message, kind), (tasks.DAILY_FAST_MESSAGE, 'daily_fast'))
+            else:
+                self.assertIn(fast.name, message)
 
     def check_weekly_overlap(self, delay, weekly, longer):
         expected = {
@@ -105,6 +108,54 @@ class FastReminderTests(TestCase):
     def test_weekly_higher_id(self, delay):
         longer = self.fast('Lent', (0, 1))
         self.check_weekly_overlap(delay, self.fast('Friday Fasts'), longer)
+
+    def test_daily_selects_one_fast_per_church_without_membership(self, delay):
+        TestDataFactory.create_day(date=self.now.date())
+        tasks.Profile.objects.create(user=TestDataFactory.create_user(), church=None)
+        expected = {}
+        for weekly_first in (True, False):
+            church = TestDataFactory.create_church()
+            if weekly_first:
+                self.fast('Friday Fasts', church=church)
+            longer = self.fast('Lent', (0, 1), church)
+            if not weekly_first:
+                self.fast('Friday Fasts', church=church)
+            self.fast('Advent', church=church)
+            expected[longer] = [
+                TestDataFactory.create_profile(
+                    church=church, include_weekly_fasts_in_notifications=weekly,
+                ).user_id for weekly in (False, True)
+            ]
+        weekly = self.fast('Wednesday Fasts')
+        expected[weekly] = [TestDataFactory.create_profile(
+            church=weekly.church, include_weekly_fasts_in_notifications=True,
+        ).user_id]
+        TestDataFactory.create_profile(church=weekly.church, include_weekly_fasts_in_notifications=False)
+
+        tasks.send_daily_fast_push_notification_task()
+        self.assert_groups(delay, expected, daily=True)
+
+    def test_ongoing_uses_first_english_devotional_by_order(self, delay):
+        fast = self.fast('Lent')
+        self.join(fast)
+        day = fast.days.get()
+        for language, order, title in [('hy', 1, 'Armenian'), ('en', 3, 'Later'), ('en', 2, 'Mercy')]:
+            day.devotionals.create(language_code=language, order=order, video=TestDataFactory.create_video(title))
+        tasks.send_ongoing_fast_push_notification_task()
+        delay.assert_called_once()
+        self.assertIn('Mercy', delay.call_args.args[0])
+
+    def test_ongoing_omits_title_for_armenian_only_or_no_devotional(self, delay):
+        fast = self.fast('Lent')
+        fast.days.get().devotionals.create(language_code='hy', video=TestDataFactory.create_video('Armenian'))
+        other = self.fast('Advent')
+        self.join(fast)
+        self.join(other)
+        tasks.send_ongoing_fast_push_notification_task()
+        self.assertCountEqual(
+            [call.args[0] for call in delay.call_args_list],
+            [tasks.ONGOING_FAST_MESSAGE.format(fast_name=f.name) for f in (fast, other)],
+        )
 
     def test_each_fast_has_its_own_devotional_and_lower_id_wins_ties(self, delay):
         from hub.models import Devotional
@@ -147,6 +198,7 @@ class FastReminderTests(TestCase):
             fast.culmination_feast_date = self.now.date()
             fast.save()
         for run in (self.upcoming, tasks.send_ongoing_fast_push_notification_task,
+                    tasks.send_daily_fast_push_notification_task,
                     tasks.send_culmination_feast_push_notification_task):
             with self.subTest(run=run):
                 delay.reset_mock()
