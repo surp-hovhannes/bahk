@@ -57,6 +57,9 @@ class ProfileSerializer(serializers.ModelSerializer, ThumbnailCacheMixin):
                  'receive_ongoing_fast_push_notifications',
                  'receive_daily_fast_push_notifications',
                  'receive_weekly_prayer_request_push_notifications',
+                 'receive_encouragement_push_notifications',
+                 'receive_prayer_nudge_push_notifications',
+                 'receive_prayer_updates_push_notifications',
                  'include_weekly_fasts_in_notifications']
 
 
