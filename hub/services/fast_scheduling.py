@@ -77,7 +77,10 @@ def schedule(*, source_fast_id, year, dates, has_day_zero, culmination_feast_dat
     church = lock_church_for_day_creation(source.church_id)
     columns = {field: getattr(source, field) for field in TEXT_FIELDS}
     translations = deepcopy(source.i18n)
+    url = overrides.get("url", source.url)
     for field, values in overrides.items():
+        if field == "url":
+            continue
         if "en" in values:
             columns[field] = values["en"]
         if "hy" in values:
@@ -102,7 +105,7 @@ def schedule(*, source_fast_id, year, dates, has_day_zero, culmination_feast_dat
             year=year,
             has_day_zero=has_day_zero,
             culmination_feast_date=culmination_feast_date,
-            url=source.url,
+            url=url,
             i18n=translations,
             **columns,
         )
@@ -129,7 +132,7 @@ def schedule(*, source_fast_id, year, dates, has_day_zero, culmination_feast_dat
         "end_date": dates[-1],
         "date_count": len(dates),
         "text": {key: {"en": value, "hy": (translations or {}).get(f"{key}_hy")} for key, value in columns.items()},
-        "url": source.url,
+        "url": url,
         "image": source.image.name,
         "days": actions,
         "warnings": warnings,

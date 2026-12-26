@@ -25,11 +25,17 @@ less than 366 days after the first. Only listed days are assigned.
 
 The new fast inherits the church, URL, image filename, cached thumbnail metadata,
 base text and entire translation object. Optional `overrides` replaces individual
-values, for example `{"description":{"hy":"…"}}`. Each field accepts `en` (base)
+values, for example `{"description":{"hy":"…"}}`. Each text field accepts `en` (base)
 and/or `hy` (Armenian). Non-blank strings are preserved verbatim. Limits apply
 per language to `name` and `culmination_feast` (128), and
 `culmination_feast_salutation` and `culmination_feast_message_attribution` (256).
 `description` and `culmination_feast_message` are text fields.
+
+Omit `overrides.url` to copy the source link. Set it to an HTTP or HTTPS URL
+of up to 2048 characters to replace the link, or use `"overrides": {"url": null}`
+to clear it. The link is shared across languages. Invalid values, including
+empty strings and language objects, return 400 on `overrides`. Both preview and
+creation return the resolved `url`, including `null` when cleared.
 
 Success returns 201 (200 for preview) with `dry_run`, `source_fast_id`, `fast_id`
 (null for preview), `church_id`, `year`, `has_day_zero`, `culmination_feast_date`,

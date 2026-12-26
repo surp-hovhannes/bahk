@@ -128,7 +128,6 @@ class SchedulingTests(APITestCase):
             "extra": [False],
             "overrides": [
                 [],
-                {"url": {"en": "bad"}},
                 {"name": {}},
                 {"name": {"fr": "bad"}},
                 {"name": {"en": " "}},
@@ -205,6 +204,7 @@ class SchedulingTests(APITestCase):
                 )
                 self.assertEqual(getattr(fast, key), getattr(self.source, key))
             self.assertEqual(fast.url, self.source.url)
+            self.assertEqual(result["url"], self.source.url)
             self.assertEqual(fast.image.name, "fast_images/a.jpg")
             self.assertEqual(result["image"], fast.image.name)
             self.assertEqual(fast.cached_thumbnail_url, self.source.cached_thumbnail_url)
@@ -243,6 +243,32 @@ class SchedulingTests(APITestCase):
         self.assertEqual(reading.day_id, self.free.pk)
         self.source.refresh_from_db()
         self.assertEqual(self.source.image.name, "fast_images/a.jpg")
+
+    def test_replace_url_with_text_override(self):
+        url = "https://example.org/".ljust(2048, "a")
+        result = self.post({**self.body, "overrides": {"url": url, "description": {"en": "Updated"}}})
+        fast = Fast.objects.get(pk=result["fast_id"])
+        self.assertEqual(result["url"], url)
+        self.assertEqual(fast.url, url)
+        self.assertEqual(fast.description, "Updated")
+
+    def test_clear_url(self):
+        result = self.post({**self.body, "overrides": {"url": None}})
+        self.assertIsNone(result["url"])
+        self.assertIsNone(Fast.objects.get(pk=result["fast_id"]).url)
+
+    def test_dry_run_resolves_url(self):
+        for overrides in [{}, {"url": "http://example.org/new"}, {"url": None}]:
+            with self.subTest(overrides=overrides):
+                result = self.post({**self.body, "dry_run": True, "overrides": overrides}, expected=200)
+                self.assertEqual(result["url"], overrides.get("url", self.source.url))
+        self.assertEqual(Fast.objects.count(), 1)
+
+    def test_invalid_url_overrides(self):
+        url = "https://example.org/"
+        for value in [False, 1, [], "", "example.org", "ftp://example.org", "https://", url.ljust(2049, "a"), {"en": url}]:
+            with self.subTest(value=value):
+                self.assertIn("overrides", self.post({**self.body, "overrides": {"url": value}}, expected=400))
 
     def test_single_override(self):
         for language in ["hy", "en"]:

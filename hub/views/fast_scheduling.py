@@ -2,6 +2,7 @@
 
 from datetime import date
 
+from django.core.validators import URLValidator
 from django.db import IntegrityError
 from rest_framework import serializers, status
 from rest_framework.exceptions import NotFound, ValidationError
@@ -53,6 +54,12 @@ class ScheduleInput(UnscheduleInput):
 
     def validate_overrides(self, overrides):
         for field, values in overrides.items():
+            if field == "url":
+                if values is not None:
+                    if not isinstance(values, str) or "\x00" in values or len(values) > 2048:
+                        raise ValidationError("url must be an HTTP or HTTPS URL of at most 2048 characters or null.")
+                    URLValidator(schemes=["http", "https"])(values)
+                continue
             if field not in TEXT_FIELDS:
                 raise ValidationError(f"Unknown text field: {field}.")
             if not isinstance(values, dict) or not values or values.keys() - {"en", "hy"}:
