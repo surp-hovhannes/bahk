@@ -4,6 +4,7 @@ from collections import defaultdict
 from copy import deepcopy
 from functools import partial
 
+from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Count, Q
 
@@ -29,8 +30,9 @@ class Conflict(Exception):
 
 
 def invalidate_after_commit(church_id):
-    from hub.views.fast import FastListView
+    from hub.views.fast import FAST_CALENDAR_GENERATION, FastListView
 
+    transaction.on_commit(partial(cache.delete, FAST_CALENDAR_GENERATION), robust=True)
     transaction.on_commit(partial(FastListView().invalidate_cache, church_id), robust=True)
 
 

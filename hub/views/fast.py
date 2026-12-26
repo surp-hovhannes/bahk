@@ -27,12 +27,32 @@ from django.db.models import Q, Count, Min, Max, Sum, Exists, OuterRef, Subquery
 from rest_framework.pagination import LimitOffsetPagination
 from ..utils import invalidate_fast_participants_cache, invalidate_fast_stats_cache, shuffled_fast_participants
 from functools import wraps
+from uuid import uuid4
 from hub.tasks import generate_participant_map, tag_intention_prayers
 from better_profanity import profanity
 import sentry_sdk
 
 
 CACHE_TTL = getattr(settings, 'CACHE_MIDDLEWARE_SECONDS', 60 * 15)  # 15 minutes default
+
+# Page caching runs before DRF resolves the church. Share one generation
+# across fast calendar views so all URL, timezone and auth variants expire
+# together. A random token prevents eviction from reviving stale entries.
+FAST_CALENDAR_GENERATION = "bahk:fast_calendar_generation"
+
+
+def calendar_generation():
+    return cache.get_or_set(FAST_CALENDAR_GENERATION, lambda: uuid4().hex, timeout=None)
+
+
+def cache_calendar_page(view):
+    @wraps(view)
+    def wrapped(request, *args, **kwargs):
+        prefix = f"fast_calendar_{calendar_generation()}"
+        return cache_page(CACHE_TTL, key_prefix=prefix)(view)(request, *args, **kwargs)
+
+    return wrapped
+
 
 def get_cache_key(prefix, *args):
     """Generate a cache key with the given prefix and arguments."""
@@ -97,7 +117,7 @@ class FastListView(ChurchContextMixin, TimezoneMixin, generics.ListAPIView):
         participant_count = self.get_church_participant_count(church_id)
         
         # Include the count in the cache key
-        return f'fast_list_qs:{church_id}:{start_date}:{end_date}:{tz}:{participant_count}'
+        return f'fast_list_qs:{church_id}:{start_date}:{end_date}:{tz}:{participant_count}:{calendar_generation()}'
 
     def get_queryset(self):
         church = self.get_church()
@@ -246,6 +266,7 @@ class FastDetailView(TimezoneMixin, generics.RetrieveAPIView):
         auth_segment = f"user:{request.user.id}" if is_authenticated else 'anon'
         cache_key = get_cache_key(
             'fast_detail',
+            calendar_generation(),
             self.kwargs['pk'],
             auth_segment,
             self.get_timezone().zone,
@@ -266,7 +287,7 @@ class FastDetailView(TimezoneMixin, generics.RetrieveAPIView):
         return response_data
 
 
-@method_decorator(cache_page(CACHE_TTL), name='dispatch')
+@method_decorator(cache_calendar_page, name='dispatch')
 @method_decorator(vary_on_headers('Authorization'), name='dispatch')
 class FastByDateView(ChurchContextMixin, TimezoneMixin, generics.ListAPIView):
     """
@@ -301,7 +322,7 @@ class FastByDateView(ChurchContextMixin, TimezoneMixin, generics.ListAPIView):
         tz = self.get_timezone()
         
         # Generate cache key
-        cache_key = get_cache_key('fast_by_date', church.id, date_str, tz.zone)
+        cache_key = get_cache_key('fast_by_date', church.id, date_str, tz.zone, calendar_generation())
         
         # Try to get serialized data from cache
         cached_data = cache.get(cache_key)
@@ -342,7 +363,7 @@ class FastByDateView(ChurchContextMixin, TimezoneMixin, generics.ListAPIView):
         return queryset
 
 
-@method_decorator(cache_page(CACHE_TTL), name='dispatch')
+@method_decorator(cache_calendar_page, name='dispatch')
 @method_decorator(vary_on_headers('Authorization'), name='dispatch')
 class FastByFeastDateView(ChurchContextMixin, TimezoneMixin, generics.ListAPIView):
     """
@@ -380,7 +401,7 @@ class FastByFeastDateView(ChurchContextMixin, TimezoneMixin, generics.ListAPIVie
             raise ValidationError("date query parameter is required.")
         
         # Generate cache key
-        cache_key = get_cache_key('fast_by_feast_date', church.id, date_str, tz.zone)
+        cache_key = get_cache_key('fast_by_feast_date', church.id, date_str, tz.zone, calendar_generation())
         
         # Try to get serialized data from cache
         cached_data = cache.get(cache_key)

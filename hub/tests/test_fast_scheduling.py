@@ -299,6 +299,33 @@ class SchedulingTests(APITestCase):
                 invalidate.reset_mock()
             invalidate.assert_called_once_with(self.church.pk)
 
+    @override_settings(CACHES={"default": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "staff-fast-calendar",
+    }})
+    def test_commits_refresh_cached_calendar_pages_and_detail(self):
+        reader = APIClient()
+        query = {"church_id": self.church.pk, "tz": "UTC"}
+
+        def check_calendar(ids):
+            for path, day in [("by-date", "2027-12-31"), ("by-feast-date", "2028-01-06")]:
+                result = reader.get(f"/api/fasts/{path}/", {**query, "date": day})
+                self.assertEqual(result.status_code, 200, result.content)
+                self.assertEqual([item["id"] for item in result.json()["results"]], ids)
+            result = reader.get("/api/fasts/", {**query, "start_date": "2027-12-31", "end_date": "2028-01-01"})
+            self.assertEqual([item["id"] for item in result.json()], ids)
+
+        check_calendar([])
+        with self.captureOnCommitCallbacks(execute=True):
+            pk = self.post(self.body)["fast_id"]
+        check_calendar([pk])
+        detail = f"/api/fasts/{pk}/"
+        self.assertEqual(reader.get(detail).status_code, 200)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.post({}, undo(pk), 200)
+        check_calendar([])
+        self.assertEqual(reader.get(detail).status_code, 404)
+
     def test_late_integrity_failure_rolls_back(self):
         with patch.object(Day.objects, "bulk_create", side_effect=IntegrityError):
             self.assertEqual(self.post(self.body, expected=409)["code"], "integrity_conflict")

@@ -61,7 +61,9 @@ Send `{"dry_run":true}` to preview or `{}` to execute. Success returns 200 with
 `dry_run`, `fast_id`, `name`, `year`, `church_id` and sorted `released_dates`.
 An unknown fast returns 404. Execution clears day assignments and deletes the fast
 atomically, keeping days, readings and the shared image file. Both operations
-invalidate the church fast list after commit.
+invalidate the church fast list after commit. They also rotate the cache keys for
+fast lists, details and date and feast-date lookups across churches, including
+cached pages served before church selection.
 
 A 409 `fast_has_dependents` includes `detail` and a `blockers` object with nonzero
 counts for participants (current and former, counted once), intentions (including inactive), devotionals on assigned
