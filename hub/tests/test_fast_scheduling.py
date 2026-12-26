@@ -1,5 +1,6 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
+from fnmatch import fnmatchcase
 from pathlib import Path
 from threading import Barrier
 from time import monotonic, sleep
@@ -9,6 +10,7 @@ from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.core import mail
+from django.core.cache import cache
 from django.core.management.color import no_style
 from django.db import IntegrityError, connection, connections, transaction
 from django.test import TransactionTestCase, override_settings
@@ -300,6 +302,41 @@ class SchedulingTests(APITestCase):
                 self.post({}, undo(result["fast_id"]), 200)
                 invalidate.reset_mock()
             invalidate.assert_called_once_with(self.church.pk)
+
+    @override_settings(
+        CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "schedule-dates"}}
+    )
+    def test_page_variants_do_not_recache_stale_date_ids(self):
+        reader = APIClient()
+        urls = {
+            f"/api/fasts/{endpoint}/?church_id={self.church.pk}&date={date}": f"bahk:{prefix}:{self.church.pk}_{date}_UTC"
+            for endpoint, prefix, date in [
+                ("by-date", "fast_by_date", self.body["dates"][0]),
+                ("by-feast-date", "fast_by_feast_date", self.body["culmination_feast_date"]),
+            ]
+        }
+        cache.clear()
+        self.addCleanup(cache.clear)
+        for url, key in urls.items():
+            self.assertEqual(reader.get(url).json()["results"], [])
+            self.assertEqual(cache.get(key), [])
+
+        # Emulate django-redis pattern deletion for the two real LocMem entries.
+        def delete_pattern(pattern):
+            cache.delete_many([key for key in urls.values() if fnmatchcase(key, pattern)])
+
+        with patch.object(cache, "delete_pattern", delete_pattern, create=True):
+            with self.captureOnCommitCallbacks(execute=True):
+                result = self.post(self.body)
+                for key in urls.values():
+                    self.assertEqual(cache.get(key), [])
+            for url in urls:
+                rows = reader.get(url + "&variant=2").json()["results"]
+                self.assertEqual([row["id"] for row in rows], [result["fast_id"]])
+            with self.captureOnCommitCallbacks(execute=True):
+                self.post({}, undo(result["fast_id"]), 200)
+            for key in urls.values():
+                self.assertIsNone(cache.get(key))
 
     def test_late_integrity_failure_rolls_back(self):
         with patch.object(Day.objects, "bulk_create", side_effect=IntegrityError):
