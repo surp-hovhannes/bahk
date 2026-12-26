@@ -3,9 +3,11 @@ from datetime import date
 from unittest.mock import patch, mock_open
 import json
 
+from django.conf import settings
 from django.test import TestCase
 
 from hub.models import Church, Day, Feast
+from hub.services import feast_service
 from hub.services.llm_service import _find_all_matching_feasts
 
 
@@ -293,3 +295,86 @@ class FindAllMatchingFeastsTests(TestCase):
         matches = _find_all_matching_feasts(feast)
 
         self.assertEqual(len(matches), 0)
+
+
+@patch('hub.services.llm_service._llm_filter_feast_matches')
+class ObservanceIdMatchingTests(TestCase):
+    """A reference's observance_id is an exact match, tried before names."""
+
+    def setUp(self):
+        self.church = Church.objects.get(pk=Church.get_default_pk())
+
+    def _feast(self, name, observance_id=None):
+        # Unsaved: the matcher only reads fields, and saving would schedule enrichment tasks.
+        return Feast(church=self.church, name=name, observance_id=observance_id)
+
+    def _match(self, feast, references):
+        with patch('os.path.exists', return_value=True), \
+                patch('builtins.open', mock_open(read_data=json.dumps(references))):
+            return _find_all_matching_feasts(feast)
+
+    def test_holy_church_days_select_canonical_reference(self, mock_filter):
+        """Real engine, real feasts.json: each of the three days gets its own reference alone."""
+        for day in (date(2026, 9, 15), date(2026, 9, 16), date(2026, 9, 17)):
+            with self.subTest(day=day):
+                served = feast_service.get_feast_for_date(day, self.church)
+                self.assertEqual(
+                    [f['observance_id'] for f in served], ['feast_of_the_holy_church']
+                )
+
+                matches = _find_all_matching_feasts(
+                    self._feast(served[0]['name'], served[0]['observance_id'])
+                )
+
+                # Not Green Sunday, Etchmiadzin, or the New Holy Church feast.
+                self.assertEqual([m['name'] for m in matches], ['Feast of the Holy Church'])
+        mock_filter.assert_not_called()
+
+    def test_id_match_beats_a_perfect_name_match(self, mock_filter):
+        matches = self._match(self._feast('Feast of the Holy Church', 'the_id'), [
+            {'name': 'Feast of the Holy Church'},
+            {'name': 'Feast of the Holy Church', 'observance_id': 'the_id_but_longer'},
+            {'name': 'Zzz', 'observance_id': 'the_id'},
+        ])
+
+        self.assertEqual([m['name'] for m in matches], ['Zzz'])
+        mock_filter.assert_not_called()
+
+    def test_all_references_sharing_the_id_are_returned_up_to_the_cap(self, mock_filter):
+        references = [{'name': f'Saint {i}', 'observance_id': 'the_id'} for i in range(7)]
+
+        matches = self._match(self._feast('Combined feast', 'the_id'), references)
+
+        self.assertEqual(matches, references[:5])
+
+    def test_falls_back_to_names_when_no_reference_has_the_id(self, mock_filter):
+        mock_filter.side_effect = lambda feast, candidates: candidates
+        untagged = {'name': 'Saint Gregory the Illuminator'}
+        other = {'name': 'Zzz', 'observance_id': 'other_id'}
+
+        matches = self._match(self._feast('St. Gregory the Illuminator', 'the_id'), [other, untagged])
+
+        self.assertEqual(matches, [untagged])
+        mock_filter.assert_called_once()
+
+    def test_feast_without_an_id_matches_by_name(self, mock_filter):
+        """A missing id on both sides is not a match."""
+        mock_filter.side_effect = lambda feast, candidates: candidates
+        gregory = {'name': 'Saint Gregory the Illuminator', 'observance_id': 'the_id'}
+
+        for blank in (None, ''):
+            with self.subTest(observance_id=blank):
+                matches = self._match(
+                    self._feast('St. Gregory the Illuminator', blank),
+                    [{'name': 'Zzz'}, {'name': 'Zzz', 'observance_id': blank}, gregory],
+                )
+                self.assertEqual(matches, [gregory])
+        self.assertEqual(mock_filter.call_count, 2)
+
+    def test_reference_ids_are_published_commemorations(self, mock_filter):
+        """A typo in feasts.json would otherwise fall back to fuzzy matching unnoticed."""
+        with open(settings.BASE_DIR / 'data' / 'feasts.json', encoding='utf-8') as f:
+            ids = {e['observance_id'] for e in json.load(f) if 'observance_id' in e}
+
+        self.assertIn('feast_of_the_holy_church', ids)
+        self.assertEqual(ids - feast_service._catalog().commemoration_ids, set())
