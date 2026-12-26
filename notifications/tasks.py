@@ -8,7 +8,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 from .delivery import CLAIM_LIFETIME, audience, claim_day, claim_encouragement, ready_updates
 from hub.models import User
-from django.db.models import Count, Q
+from django.db.models import Count, F, Q
 import logging
 import time
 from .constants import (
@@ -595,7 +595,7 @@ def _ongoing_fast_batches(today, users):
     fasts = list(Fast.objects.scheduled_on(today).with_first_fasting_day())
     titles = {}
     devotionals = Devotional.objects.filter(
-        day__date=today, day__fast__in=fasts, language_code='en',
+        day__date=today, day__fast__in=fasts, day__church_id=F('day__fast__church_id'), language_code='en',
     ).order_by('order', 'pk')
     for fast_id, title in devotionals.values_list('day__fast_id', 'video__title'):
         titles.setdefault(fast_id, title)

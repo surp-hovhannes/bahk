@@ -107,6 +107,17 @@ class FastReminderTests(MorningTestCase):
         tasks.send_ongoing_fast_push_notification_task()
         self.assert_groups(delay, {weekly: [user]})
 
+    def test_other_church_day_zero_devotional_does_not_displace_weekly_fast(self, delay):
+        fast = self.lent()
+        other_day = fast.days.create(date=self.now.date(), church=TestDataFactory.create_church())
+        other_day.devotionals.create(video=TestDataFactory.create_video('Mercy'))
+        weekly = self.fast('Friday Fasts', church=fast.church)
+        user = self.join(fast, weekly, weekly=True)
+        self.join(fast)
+
+        tasks.send_ongoing_fast_push_notification_task()
+        self.assert_groups(delay, {weekly: [user]})
+
     def test_lent_upcoming_only_once_on_february_5(self, delay):
         fast = self.lent()
         user = self.join(fast)
