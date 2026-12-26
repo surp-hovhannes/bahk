@@ -84,6 +84,9 @@ class StaffCalendarView(APIView):
     parser_classes = [JSONParser]
 
     def post(self, request, **kwargs):
+        # DRF skips JSONParser for empty streams and supplies {} instead.
+        if request.stream is None:
+            raise ValidationError({"non_field_errors": ["A JSON body is required."]})
         body = self.serializer_class(data=request.data)
         body.is_valid(raise_exception=True)
         try:

@@ -140,6 +140,14 @@ class SchedulingTests(APITestCase):
             self.post(bad, undo(self.source.pk), 400)
         self.assertEqual(Fast.objects.count(), 1)
 
+    def test_unschedule_requires_explicit_json_body(self):
+        url = undo(self.source.pk)
+        for headers in ({}, {"CONTENT_TYPE": "application/json"}):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.client.generic("POST", url, **headers).status_code, 400)
+                self.assertTrue(Fast.objects.filter(pk=self.source.pk).exists())
+        self.post({}, url, 200)
+
     def test_preview_no_writes(self):
         with (
             CaptureQueriesContext(connection) as queries,
