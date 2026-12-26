@@ -88,6 +88,11 @@ class Fast(models.Model):
     name = models.CharField(max_length=128)
     church = models.ForeignKey(Church, on_delete=models.CASCADE, related_name="fasts")
     description = models.TextField(null=True, blank=True)
+    invitation = models.TextField(
+        null=True,
+        blank=True,
+        help_text="One short sentence inviting someone to try one day of this fast. Leave blank if none.",
+    )
     culmination_feast = models.CharField(max_length=128, null=True, blank=True)
     culmination_feast_date = models.DateField(
         null=True,
@@ -137,6 +142,7 @@ class Fast(models.Model):
     i18n = TranslationField(fields=(
         'name',
         'description',
+        'invitation',
         'culmination_feast',
         'culmination_feast_salutation',
         'culmination_feast_message',

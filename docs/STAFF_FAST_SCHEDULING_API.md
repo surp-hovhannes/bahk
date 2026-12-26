@@ -29,7 +29,7 @@ values, for example `{"description":{"hy":"…"}}`. Each text field accepts `en`
 and/or `hy` (Armenian). Non-blank strings are preserved verbatim. Limits apply
 per language to `name` and `culmination_feast` (128), and
 `culmination_feast_salutation` and `culmination_feast_message_attribution` (256).
-`description` and `culmination_feast_message` are text fields.
+`description`, `invitation` and `culmination_feast_message` are text fields.
 
 Omit `overrides.url` to copy the source link. Set it to an HTTP or HTTPS URL
 of up to 2048 characters to replace the link, or use `"overrides": {"url": null}`

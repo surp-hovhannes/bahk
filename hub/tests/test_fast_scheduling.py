@@ -270,6 +270,25 @@ class SchedulingTests(APITestCase):
             with self.subTest(value=value):
                 self.assertIn("overrides", self.post({**self.body, "overrides": {"url": value}}, expected=400))
 
+    def test_missing_invitation(self):
+        self.source.invitation = None
+        del self.source.i18n["invitation_hy"]
+        self.source.save(update_fields=["invitation", "i18n"])
+
+        result = self.post(self.body)
+        fast = Fast.objects.get(pk=result["fast_id"])
+        self.assertIsNone(fast.invitation)
+        self.assertNotIn("invitation_hy", fast.i18n)
+        self.assertEqual(result["text"]["invitation"], {"en": None, "hy": None})
+
+    def test_invitation_override(self):
+        invitation = {"en": "Join us", "hy": "Միացեք մեզ"}
+        result = self.post({**self.body, "overrides": {"invitation": invitation}})
+        fast = Fast.objects.get(pk=result["fast_id"])
+        self.assertEqual(fast.invitation, invitation["en"])
+        self.assertEqual(fast.i18n["invitation_hy"], invitation["hy"])
+        self.assertEqual(result["text"]["invitation"], invitation)
+
     def test_single_override(self):
         for language in ["hy", "en"]:
             value = "  Exact wording  "

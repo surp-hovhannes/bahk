@@ -251,7 +251,7 @@ Excluded (non-exhaustive): `modal_id`, `countdown`, `joined`,
 `participant_count`, `days_to_feast`, `has_passed`, `next_fast_date`,
 `total_number_of_days`, `current_day_number`,
 `culmination_feast_salutation`, `culmination_feast_message`,
-`culmination_feast_message_attribution`, `has_day_zero`, `image`,
+`culmination_feast_message_attribution`, `invitation`, `has_day_zero`, `image`,
 `image_thumbnail`, `cached_thumbnail_url`, `cached_thumbnail_updated`,
 and the nested `church` object.
 

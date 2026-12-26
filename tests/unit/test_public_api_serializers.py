@@ -694,6 +694,7 @@ class FastPublicSerializerContractTests(TestCase):
             "culmination_feast_salutation",
             "culmination_feast_message",
             "culmination_feast_message_attribution",
+            "invitation",
             "has_day_zero",
             "image",
             "image_thumbnail",

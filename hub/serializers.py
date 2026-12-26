@@ -331,7 +331,8 @@ class FastSerializer(serializers.ModelSerializer, ThumbnailCacheMixin):
 
     class Meta:
         model = models.Fast
-        fields = ['id', 'name', 'church', 'description', 'culmination_feast', 
+        read_only_fields = ['has_day_zero']
+        fields = ['id', 'name', 'church', 'description', 'invitation', 'has_day_zero', 'culmination_feast',
                  'culmination_feast_date', 'culmination_feast_salutation',
                  'culmination_feast_message', 'culmination_feast_message_attribution',
                  'year', 'image', 'thumbnail', 'url',
@@ -347,6 +348,7 @@ class FastSerializer(serializers.ModelSerializer, ThumbnailCacheMixin):
         # Replace user-facing fields with translated values
         data['name'] = getattr(instance, 'name_i18n', instance.name)
         data['description'] = getattr(instance, 'description_i18n', instance.description)
+        data['invitation'] = getattr(instance, 'invitation_i18n', instance.invitation) or None
         data['culmination_feast'] = getattr(instance, 'culmination_feast_i18n', instance.culmination_feast)
         data['culmination_feast_salutation'] = getattr(instance, 'culmination_feast_salutation_i18n', getattr(instance, 'culmination_feast_salutation', None))
         data['culmination_feast_message'] = getattr(instance, 'culmination_feast_message_i18n', getattr(instance, 'culmination_feast_message', None))
