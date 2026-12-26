@@ -69,8 +69,9 @@ cached pages served before church selection.
 A 409 `fast_has_dependents` includes `detail` and a `blockers` object with nonzero
 counts for participants (current and former, counted once), intentions (including inactive), devotionals on assigned
 days, devotional_sets, post_fast_emails, post_fast_deliveries, promo_emails
-(either fast reference, counted once), prayers, patristic_quotes, bookmarks and
-participant_maps. Maps are included because deletion would cascade to them.
+(either fast reference, counted once), prayers, patristic_quotes and bookmarks.
+The daily map task can generate participant maps even for empty fasts. These
+derived maps do not block undo and are deleted with the fast.
 Releasing days before deletion would erase the end date in former participants' history.
 Cross-church day links return 409 `integrity_conflict` to prevent unintended release.
 

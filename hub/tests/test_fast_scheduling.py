@@ -361,6 +361,15 @@ class SchedulingTests(APITestCase):
         day.refresh_from_db()
         self.assertEqual(day.fast_id, self.source.pk)
 
+    def test_unschedule_cascades_participant_map_without_participants(self):
+        pk = self.post(self.body)["fast_id"]
+        participant_map = FastParticipantMap.objects.create(fast_id=pk)
+        self.post({"dry_run": True}, undo(pk), 200)
+        self.assertTrue(FastParticipantMap.objects.filter(pk=participant_map.pk).exists())
+        self.post({}, undo(pk), 200)
+        self.assertFalse(Fast.objects.filter(pk=pk).exists())
+        self.assertFalse(FastParticipantMap.objects.filter(pk=participant_map.pk).exists())
+
     def test_blockers_and_existing_devotionals(self):
         fast = self.source
         profile = TestDataFactory.create_profile(user=self.staff, church=self.church)
@@ -394,7 +403,6 @@ class SchedulingTests(APITestCase):
                     "prayers": 1,
                     "patristic_quotes": 1,
                     "bookmarks": 1,
-                    "participant_maps": 1,
                 },
             ),
         ]:

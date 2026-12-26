@@ -157,7 +157,6 @@ def blocker_counts(fast):
         "promo_emails": PromoEmail.objects.filter(Q(fast=fast) | Q(joined_fast=fast)).count(),
         "prayers": fast.prayers.count(),
         "patristic_quotes": fast.patristic_quotes.count(),
-        "participant_maps": fast.participant_maps.count(),
         "bookmarks": Bookmark.objects.filter(
             content_type__app_label="hub", content_type__model="fast", object_id=fast.pk
         ).count(),
