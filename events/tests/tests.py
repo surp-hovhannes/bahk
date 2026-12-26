@@ -1485,6 +1485,25 @@ class EventTasksTest(TestCase):
         self.assertIn('fasts_checked', result)
         self.assertIn('events_created', result)
         
+    @patch('events.tasks.track_fast_beginning_task.delay')
+    def test_beginning_scheduled_only_on_first_fasting_date(self, delay):
+        from datetime import datetime, timedelta, timezone as tz
+        from events.tasks import check_fast_beginning_events_task
+
+        sunday = datetime(2027, 2, 7, 17, tzinfo=tz.utc)
+        lent = Fast.objects.create(name='Great Lent', church=self.church, has_day_zero=True)
+        incomplete = Fast.objects.create(name='Incomplete', church=self.church, has_day_zero=True)
+        for fast in (self.fast, lent, incomplete):
+            fast.days.create(date=sunday.date(), church=self.church)
+        lent.days.create(date=sunday.date() + timedelta(days=1), church=self.church)
+
+        for offset, expected in enumerate((self.fast, lent)):
+            delay.reset_mock()
+            with patch('django.utils.timezone.now', return_value=sunday + timedelta(days=offset)):
+                result = check_fast_beginning_events_task()
+            self.assertEqual(result, {'fasts_checked': 1, 'events_created': 1})
+            delay.assert_called_once_with(expected.pk)
+
     def test_check_participation_milestones_task(self):
         """Test the scheduled participation milestones check task."""
         from events.tasks import check_participation_milestones_task
