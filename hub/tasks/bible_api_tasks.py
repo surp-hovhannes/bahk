@@ -159,7 +159,8 @@ def prewarm_next_day_readings_task():
 
     from django.utils import timezone
 
-    from hub.models import Church, Day
+    from hub.models import Church
+    from hub.services.calendar_days import get_or_create_calendar_day
     from hub.services.lectionary_service import get_daily_readings, persist_readings
 
     target_date = timezone.localdate() + timedelta(days=1)
@@ -168,7 +169,7 @@ def prewarm_next_day_readings_task():
 
     for church in Church.objects.iterator():
         try:
-            day, _ = Day.objects.get_or_create(date=target_date, church=church)
+            day = get_or_create_calendar_day(church, target_date)
             if not day.readings.exists():
                 readings_created += len(persist_readings(day, get_daily_readings(target_date, church)))
             passages_warmed += _warm_day_passage_texts(day)

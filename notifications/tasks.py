@@ -8,7 +8,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 from .delivery import CLAIM_LIFETIME, audience, claim_day, claim_encouragement, ready_updates
 from hub.models import User
-from django.db.models import Min, Count, Q
+from django.db.models import Count, F, Q
 import logging
 import time
 from .constants import (
@@ -584,7 +584,7 @@ def send_upcoming_fast_push_notification_task():
 
 def _upcoming_fast_batches(today, users):
     target = today + timedelta(days=3)
-    fasts = Fast.objects.annotate(first_day=Min('days__date')).filter(first_day=target)
+    fasts = Fast.objects.with_first_fasting_day().filter(first_fasting_day=target)
     return (
         (UPCOMING_FAST_MESSAGE.replace('{fast_name}', fast.name, 1), _fast_push_data(fast), user_ids)
         for fast, user_ids in _fast_reminder_groups(fasts, users)
@@ -592,15 +592,21 @@ def _upcoming_fast_batches(today, users):
 
 
 def _ongoing_fast_batches(today, users):
-    groups = dict(_fast_reminder_groups(Fast.objects.filter(days__date=today), users))
+    fasts = list(Fast.objects.scheduled_on(today).with_first_fasting_day())
     titles = {}
     devotionals = Devotional.objects.filter(
-        day__date=today, day__fast__in=groups, language_code='en',
+        day__date=today, day__fast__in=fasts, day__church_id=F('day__fast__church_id'), language_code='en',
     ).order_by('order', 'pk')
     for fast_id, title in devotionals.values_list('day__fast_id', 'video__title'):
         titles.setdefault(fast_id, title)
 
-    for fast, user_ids in groups.items():
+    # A devotional can use the ongoing slot even on day zero. Exclude other
+    # day-zero candidates before they can displace a weekly fast.
+    eligible = (
+        fast for fast in fasts
+        if titles.get(fast.pk) or (fast.first_fasting_day and fast.first_fasting_day <= today)
+    )
+    for fast, user_ids in _fast_reminder_groups(eligible, users):
         title = titles.get(fast.pk)
         if title:
             message = ONGOING_FAST_WITH_DEVOTIONAL_MESSAGE.replace(
@@ -617,7 +623,7 @@ def send_ongoing_fast_push_notification_task():
 
 
 def _daily_fast_batches(today, users):
-    fasts = Fast.objects.filter(days__date=today).distinct()
+    fasts = Fast.objects.fasting_on(today)
     by_church = {}
     for fast in sorted(fasts, key=lambda fast: (is_weekly_fast(fast), fast.pk)):
         by_church.setdefault(fast.church_id, fast)
@@ -722,11 +728,8 @@ def send_fast_nonjoin_nudge_task():
 def _nonjoin(today, users, now):
     nudge_days = {2, 10, 20}
 
-    active_fasts = Fast.objects.annotate(first_day=Min('days__date')).filter(days__date=today).distinct()
-
-    for fast in active_fasts:
-        days_elapsed = (today - fast.first_day).days
-        current_day = days_elapsed if fast.has_day_zero else days_elapsed + 1
+    for fast in Fast.objects.fasting_on(today):
+        current_day = (today - fast.first_fasting_day).days + 1
 
         if current_day not in nudge_days:
             continue
@@ -779,7 +782,7 @@ def _inactive_users(now):
 def send_inactive_fast_member_nudge_task():
     now = timezone.now()
     for day, users in audience('encouragement', now, window='nudge_inactive').items():
-        for fast in Fast.objects.filter(days__date=day).distinct():
+        for fast in Fast.objects.fasting_on(day):
             inactive = _inactive_users(now).filter(pk__in=users, profile__fasts=fast)
             queue_encouragement(
                 'nudge_inactive', inactive.values_list('pk', flat=True), now,

@@ -46,6 +46,26 @@ class Church(models.Model):
 class FastQuerySet(models.QuerySet):
     """QuerySet for the Fast model."""
 
+    def with_first_fasting_day(self):
+        """Skip the opening date for day-zero fasts. A missing date yields NULL."""
+        dates = Day.objects.filter(
+            fast_id=models.OuterRef("pk"), church_id=models.OuterRef("church_id"),
+        ).order_by("date").values("date").distinct()
+        return self.annotate(
+            first_fasting_day=models.Case(
+                models.When(has_day_zero=True, then=models.Subquery(dates[1:2])),
+                default=models.Subquery(dates[:1]),
+            ),
+        )
+
+    def scheduled_on(self, date):
+        """Only days in the fast's own church belong to its schedule."""
+        return self.filter(days__date=date, days__church_id=models.F("church_id")).distinct()
+
+    def fasting_on(self, date):
+        """Require a scheduled day on or after the first fasting day."""
+        return self.scheduled_on(date).with_first_fasting_day().filter(first_fasting_day__lte=date)
+
     def with_dates(self):
         """Annotate each fast with its first and last scheduled day.
 

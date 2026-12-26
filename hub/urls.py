@@ -24,6 +24,7 @@ from .views.fast import (
     FastIntentionView,
     RecommendedPrayersView,
 )
+from .views.fast_scheduling import ScheduleFastView, UnscheduleFastView
 from .views.day import FastDaysListView, UserDaysView
 from .views.devotionals import DevotionalByDateView, DevotionalsByFastView, DevotionalDetailView, DevotionalListView
 from .views.user import (
@@ -106,6 +107,8 @@ urlpatterns = [
     ),
 
     # Fast endpoints
+    path('fasts/schedule/', ScheduleFastView.as_view(), name='fast-schedule'),
+    path('fasts/<int:fast_id>/unschedule/', UnscheduleFastView.as_view(), name='fast-unschedule'),
     path('fasts/', FastListView.as_view(), name='fast-list'),
     path('fasts/<int:pk>/', FastDetailView.as_view(), name='fast-detail'),
     path('fasts/join/', JoinFastView.as_view(), name='fast-join'),
