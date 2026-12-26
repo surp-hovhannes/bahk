@@ -15,6 +15,7 @@ from hub.services.calendar_days import lock_church_for_day_creation
 TEXT_FIELDS = (
     "name",
     "description",
+    "invitation",
     "culmination_feast",
     "culmination_feast_salutation",
     "culmination_feast_message",
