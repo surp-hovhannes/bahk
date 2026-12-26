@@ -3,7 +3,6 @@
 from collections import defaultdict
 from copy import deepcopy
 
-from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Count, Q
 
@@ -30,16 +29,12 @@ class Conflict(Exception):
 
 
 def invalidate_after_commit(church_id):
-    from hub.views.fast import FastListView, date_id_namespace_key
+    from hub.views.fast import FastListView
 
     def invalidate_list():
         FastListView().invalidate_cache(church_id)
 
-    def invalidate_date_ids():
-        cache.delete(date_id_namespace_key(church_id))
-
     transaction.on_commit(invalidate_list, robust=True)
-    transaction.on_commit(invalidate_date_ids, robust=True)
 
 
 def day_counts(model, ids):

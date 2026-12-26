@@ -62,11 +62,10 @@ Send `{"dry_run":true}` to preview or `{}` to execute. Success returns 200 with
 `dry_run`, `fast_id`, `name`, `year`, `church_id` and sorted `released_dates`.
 An unknown fast returns 404. Execution clears day assignments and deletes the fast
 atomically, keeping days, readings and the shared image file. Both operations
-invalidate the church fast list and switch its date and feast-date ID lookups
-to a fresh cache namespace after commit. In-flight readers can only write stale
-IDs to the previous namespace. As with admin edits, cached fast
-lists and by-date, by-feast-date and detail responses can lag behind changes
-for up to the cache TTL (15 minutes).
+invalidate the church fast list after commit. As with admin edits, cached fast
+lists and detail responses can lag behind changes for up to the cache TTL (15 minutes).
+The by-date and by-feast-date endpoints stack an ID cache and a page cache, so they
+can lag for up to about 30 minutes.
 
 A 409 `fast_has_dependents` includes `detail` and a `blockers` object with nonzero
 counts for participants (current and former, counted once), intentions (including inactive), devotionals on assigned

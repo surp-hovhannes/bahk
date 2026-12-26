@@ -13,7 +13,6 @@ from hub.renderers import ChurchListBrowsableAPIRenderer
 from django.utils import timezone
 from rest_framework.exceptions import NotFound, ValidationError
 import datetime
-from uuid import uuid4
 from rest_framework import views, response, status
 import logging
 import pytz
@@ -39,18 +38,6 @@ CACHE_TTL = getattr(settings, 'CACHE_MIDDLEWARE_SECONDS', 60 * 15)  # 15 minutes
 def get_cache_key(prefix, *args):
     """Generate a cache key with the given prefix and arguments."""
     return f"bahk:{prefix}:{'_'.join(force_str(arg) for arg in args)}"
-
-
-def date_id_namespace_key(church_id):
-    return get_cache_key('fast_date_id_namespace', church_id)
-
-
-def date_id_cache_key(prefix, church_id, date_str, zone):
-    # Capture once before querying. A late write after invalidation stays in
-    # the old namespace. A fresh UUID also prevents reuse after eviction.
-    namespace = cache.get_or_set(date_id_namespace_key(church_id), uuid4, timeout=None)
-    return get_cache_key(prefix, church_id, namespace, date_str, zone)
-
 
 class FastListView(ChurchContextMixin, TimezoneMixin, generics.ListAPIView):
     """
@@ -315,7 +302,7 @@ class FastByDateView(ChurchContextMixin, TimezoneMixin, generics.ListAPIView):
         tz = self.get_timezone()
         
         # Generate cache key
-        cache_key = date_id_cache_key('fast_by_date', church.id, date_str, tz.zone)
+        cache_key = get_cache_key('fast_by_date', church.id, date_str, tz.zone)
         
         # Try to get serialized data from cache
         cached_data = cache.get(cache_key)
@@ -394,7 +381,7 @@ class FastByFeastDateView(ChurchContextMixin, TimezoneMixin, generics.ListAPIVie
             raise ValidationError("date query parameter is required.")
         
         # Generate cache key
-        cache_key = date_id_cache_key('fast_by_feast_date', church.id, date_str, tz.zone)
+        cache_key = get_cache_key('fast_by_feast_date', church.id, date_str, tz.zone)
         
         # Try to get serialized data from cache
         cached_data = cache.get(cache_key)
