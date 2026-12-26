@@ -29,7 +29,8 @@ from hub.models import (
     PatristicQuote,
     Reading,
 )
-from hub.services.fast_scheduling import TEXT_FIELDS, invalidate_after_commit, plan_days
+from hub.services.fast_scheduling import TEXT_FIELDS, invalidate_after_commit, plan_days, unschedule
+from hub.views.fast import JoinFastView
 from learning_resources.models import Bookmark
 from learning_resources.serializers import BookmarkCreateSerializer
 from notifications.models import PostFastEmailDelivery, PostFastEncouragementEmail, PromoEmail, PushDelivery
@@ -306,6 +307,20 @@ class SchedulingTests(APITestCase):
         self.assertEqual(Fast.objects.count(), 1)
         self.assertEqual(Day.objects.get().fast_id, None)
         self.assertFalse(Event.objects.filter(data__year=2027).exists())
+
+    def test_join_rechecks_fast_when_unschedule_wins_after_validation(self):
+        profile = TestDataFactory.create_profile(user=self.staff, church=self.church)
+        perform_update = JoinFastView.perform_update
+
+        def unschedule_before_add(view, serializer):
+            unschedule(self.source.pk, dry_run=False)
+            return perform_update(view, serializer)
+
+        with patch.object(JoinFastView, "perform_update", unschedule_before_add):
+            response = self.client.put("/api/fasts/join/", {"fast_id": self.source.pk}, format="json")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json(), {"detail": "Fast not found."})
+        self.assertFalse(profile.fasts.exists())
 
     def test_bookmark_rechecks_fast_after_validation(self):
         serializer = BookmarkCreateSerializer(
