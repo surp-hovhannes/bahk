@@ -16,7 +16,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from hub.models import Church, Day, Reading
+from hub.models import Church, Reading
 from hub.services.reading_text_service import (
     METERED_LANGUAGES,
     ensure_book_hy,
@@ -25,6 +25,7 @@ from hub.services.reading_text_service import (
     load_passage_texts,
     missing_passage_texts,
 )
+from hub.services.calendar_days import get_or_create_calendar_day
 from hub.services.lectionary_service import get_daily_readings, persist_readings
 from hub.tasks import fetch_missing_passage_texts_task, generate_reading_context_task
 from hub.utils import get_user_profile_safe
@@ -122,7 +123,7 @@ class GetDailyReadingsForDate(generics.GenericAPIView):
         else:
             church = Church.objects.get(pk=Church.get_default_pk())
 
-        day, _ = Day.objects.get_or_create(date=date_obj, church=church)
+        day = get_or_create_calendar_day(church, date_obj)
 
         # If no readings exist for the requested day/church, compute and persist them
         if not day.readings.exists():

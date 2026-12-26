@@ -52,7 +52,8 @@ Conflicts return 409 with `code` and `detail`. The checks run in this order.
 | integrity_conflict | Database integrity failure |
 
 The transaction locks the source, church and matching days. The church lock
-serializes scheduling requests even when the dates have no rows yet. Other
+serializes scheduling requests even when the dates have no rows yet. The daily
+readings endpoint and prewarm task recheck missing dates under this lock. Other
 calendar writers must follow the same locking convention to guarantee uniqueness.
 
 ## POST /api/fasts/{id}/unschedule/

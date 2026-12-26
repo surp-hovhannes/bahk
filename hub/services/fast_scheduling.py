@@ -11,7 +11,8 @@ from django.db.models import Count, Q
 from learning_resources.models import Bookmark
 from notifications.models import PostFastEmailDelivery, PostFastEncouragementEmail, PromoEmail
 
-from hub.models import Church, Day, Devotional, Fast, Reading
+from hub.models import Day, Devotional, Fast, Reading
+from hub.services.calendar_days import lock_church_for_day_creation
 
 TEXT_FIELDS = (
     "name",
@@ -73,7 +74,7 @@ def plan_days(church_id, dates):
 def schedule(*, source_fast_id, year, dates, has_day_zero, culmination_feast_date, overrides, dry_run):
     source = Fast.objects.select_for_update(no_key=True).get(pk=source_fast_id)
     # Day has no (church, date) uniqueness constraint. Lock even when all dates are new.
-    church = Church.objects.select_for_update(no_key=True).get(pk=source.church_id)
+    church = lock_church_for_day_creation(source.church_id)
     columns = {field: getattr(source, field) for field in TEXT_FIELDS}
     translations = deepcopy(source.i18n)
     for field, values in overrides.items():

@@ -2,6 +2,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
+from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest import skipUnless
 from unittest.mock import patch
@@ -28,7 +29,7 @@ from hub.models import (
     PatristicQuote,
     Reading,
 )
-from hub.services.fast_scheduling import TEXT_FIELDS
+from hub.services.fast_scheduling import TEXT_FIELDS, plan_days
 from learning_resources.models import Bookmark
 from learning_resources.serializers import BookmarkCreateSerializer
 from notifications.models import PostFastEmailDelivery, PostFastEncouragementEmail, PromoEmail, PushDelivery
@@ -409,6 +410,49 @@ class SchedulingTests(APITestCase):
 @skipUnless(connection.vendor == "postgresql", "Requires PostgreSQL row locks")
 @override_settings(CACHES=CACHE)
 class ConcurrentSchedulingTests(TransactionTestCase):
+    def test_readings_request_waits_for_planned_day(self):
+        church = Church.objects.create(name="Calendar")
+        source = Fast.objects.create(church=church, year=2026, name="A")
+        client = APIClient()
+        client.force_authenticate(User.objects.create(username="staff", is_staff=True))
+        date = "2027-12-31"
+
+        def read():
+            try:
+                return APIClient().get("/api/readings/", {"date": date})
+            finally:
+                connections.close_all()
+
+        def race_after_plan(*args):
+            nonlocal reader
+            plan = plan_days(*args)
+            reader = pool.submit(read)
+            # Keep the gap before insertion open until PostgreSQL confirms the
+            # readings transaction is waiting on the scheduling transaction.
+            deadline = monotonic() + 10
+            with connection.cursor() as cursor:
+                while monotonic() < deadline and not reader.done():
+                    cursor.execute(
+                        "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted "
+                        "AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
+                    )
+                    if cursor.fetchone()[0]:
+                        return plan
+                    sleep(0.01)
+            self.fail("Readings did not wait for the scheduling transaction")
+
+        reader = None
+        with (
+            patch.object(Church, "get_default_pk", return_value=church.pk),
+            patch("hub.views.readings.get_daily_readings", return_value=[]),
+            patch("hub.services.fast_scheduling.plan_days", side_effect=race_after_plan),
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
+            response = client.post(URL, payload(source), format="json")
+            self.assertEqual(response.status_code, 201, response.content)
+            self.assertEqual(reader.result(timeout=10).status_code, 200)
+        self.assertEqual(Day.objects.get(church=church, date=date).fast_id, response.json()["fast_id"])
+
     def test_same_dates_different_sources(self):
         church = Church.objects.create(name="Calendar")
         staff = User.objects.create(username="staff", is_staff=True)
