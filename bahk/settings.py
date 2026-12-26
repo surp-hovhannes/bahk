@@ -80,6 +80,10 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Default church name (used if user is not logged in)
 DEFAULT_CHURCH_NAME = "Armenian Apostolic Church"
 
+PARTICIPANT_MAP_PNG_ENABLED = config(
+    "PARTICIPANT_MAP_PNG_ENABLED", default=False, cast=bool
+)
+
 # Determine if we are running in production
 IS_PRODUCTION = config('IS_PRODUCTION', default=False, cast=bool)
 

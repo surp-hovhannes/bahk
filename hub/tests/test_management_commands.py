@@ -1,11 +1,15 @@
 from datetime import date, timedelta
 from io import StringIO
-from unittest.mock import Mock, patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, patch
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import TestCase, override_settings
 from django.utils import timezone
+from geopandas import GeoDataFrame
+from PIL import Image
+from shapely.geometry import box
 
 from events.models import Announcement
 from hub.models import (
@@ -21,6 +25,7 @@ from hub.models import (
     Reading,
     ReadingContext,
 )
+from hub.serializers import FastParticipantMapSerializer
 from hub.tasks.mapping_tasks import generate_participant_map
 from learning_resources.models import Article, Recipe, Video
 
@@ -201,6 +206,49 @@ class AuditThumbsCommandTests(TestCase):
         self.assertEqual(newer_map.map_file.name, "fast_maps/new.svg")
         self.assertEqual(newer_map.participant_count, 4)
         self.assertEqual(FastParticipantMap.objects.filter(fast=fast).count(), 1)
+
+
+class ParticipantMapFormatTests(TestCase):
+    def test_regeneration_stores_png_and_can_switch_back_to_svg(self):
+        church = Church.objects.create(name="Test Church")
+        fast = Fast.objects.create(name="Test Fast", church=church)
+        map_row = FastParticipantMap.objects.create(fast=fast, map_file="fast_maps/old.svg")
+        world = GeoDataFrame(geometry=[box(-180, -60, 180, 85)], crs="EPSG:4326")
+        profiles = [
+            SimpleNamespace(latitude=40.7, longitude=-74.0, location="New York"),
+            SimpleNamespace(latitude=35.7, longitude=139.7, location="Tokyo"),
+        ]
+
+        with (
+            patch(
+                "hub.tasks.mapping_tasks.Profile.objects.filter", new_callable=MagicMock
+            ) as filter_profiles,
+            patch("hub.tasks.mapping_tasks.download_world_map", return_value=world),
+        ):
+            filter_profiles.return_value.__iter__.return_value = profiles
+            filter_profiles.return_value.count.return_value = len(profiles)
+            with override_settings(PARTICIPANT_MAP_PNG_ENABLED=True):
+                generate_participant_map.run(fast.pk)
+            map_row.refresh_from_db()
+            payload = FastParticipantMapSerializer(map_row).data
+            self.assertEqual(payload["format"], "png")
+            self.assertEqual(payload["participant_count"], 2)
+            self.assertTrue(payload["map_url"].endswith(".png"))
+            with map_row.map_file.open("rb") as map_file, Image.open(map_file) as image:
+                self.assertEqual(image.format, "PNG")
+                self.assertEqual(image.mode, "RGBA")
+                self.assertLessEqual(image.width, 720)
+                image.load()
+
+            with override_settings(PARTICIPANT_MAP_PNG_ENABLED=False):
+                generate_participant_map.run(fast.pk)
+
+        map_row.refresh_from_db()
+        payload = FastParticipantMapSerializer(map_row).data
+        self.assertEqual(payload["format"], "svg")
+        self.assertTrue(payload["map_url"].endswith(".svg"))
+        with map_row.map_file.open("rb") as map_file:
+            self.assertIn(b"<svg", map_file.read())
 
 
 @override_settings(CACHES=TEST_CACHES)
