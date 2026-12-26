@@ -368,6 +368,9 @@ class Profile(models.Model):
     receive_ongoing_fast_push_notifications = models.BooleanField(default=True)
     receive_daily_fast_push_notifications = models.BooleanField(default=False)
     receive_weekly_prayer_request_push_notifications = models.BooleanField(default=False)
+    receive_encouragement_push_notifications = models.BooleanField(default=False, db_default=False)
+    receive_prayer_nudge_push_notifications = models.BooleanField(default=False, db_default=False)
+    receive_prayer_updates_push_notifications = models.BooleanField(default=True, db_default=True)
     include_weekly_fasts_in_notifications = models.BooleanField(default=False)
     # Email preferences
     receive_promotional_emails = models.BooleanField(

@@ -39,7 +39,8 @@ class ObservanceKeyMigrationTests(TransactionTestCase):
 
     def tearDown(self):
         # Leave the database on the latest schema for whatever runs next.
-        self._migrate(self.migrate_to)
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes())
 
     def _seed(self):
         """Two spellings of one observance, which the name key could not tell were the same.

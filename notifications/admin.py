@@ -199,6 +199,7 @@ class DeviceTokenAdmin(admin.ModelAdmin):
                         message=message,
                         data=data,
                         device_token_ids=token_ids,
+                        notification_type='manual',
                         kind='admin_manual',
                     )
 
@@ -268,6 +269,7 @@ class DeviceTokenAdmin(admin.ModelAdmin):
         result = send_push_notification(
             message="Test notification from admin",
             users=users,
+            notification_type='manual',
             kind='test',
         )
         

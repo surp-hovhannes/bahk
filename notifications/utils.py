@@ -1,5 +1,5 @@
 from exponent_server_sdk import DeviceNotRegisteredError, PushClient, PushMessage, PushServerError
-from .models import DeviceToken
+from .models import DeviceToken, PushDelivery
 import hashlib
 import secrets
 import logging
@@ -10,6 +10,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from .constants import NOTIFICATION_TYPE_FILTERS
+from .delivery import awake, local_now
 
 logger = logging.getLogger(__name__)
 
@@ -31,12 +32,12 @@ def _device_token_log_id(token_value):
     return hashlib.sha256(token_value.encode('utf-8')).hexdigest()[:12]
 
 
-def _deactivate_dead_token(token, result):
+def _deactivate_dead_token(device, result):
     """Share reversible dead-device handling for returned tickets and exceptions."""
     with transaction.atomic():
-        DeviceToken.objects.filter(token=token).update(is_active=False)
+        DeviceToken.objects.filter(pk=device.pk, user_id=device.user_id, token=device.token).update(is_active=False)
     result['failed'] += 1
-    token_id = _device_token_log_id(token)
+    token_id = _device_token_log_id(device.token)
     result['invalid_tokens'].append(token_id)
     logger.warning("Device not registered: %s", token_id)
 
@@ -84,9 +85,13 @@ def _transport_failure(error):
 
 
 def _publish_with_recovery(client, message, result, eligible, recovery):
+    from .receipts import _now
+
     for attempt in range(len(PUSH_RETRY_DELAYS) + 1):
+        # Registrations during backoff predate this attempt. Those during publish outrank it.
+        sent_at = _now()
         try:
-            return client.publish(message)
+            return client.publish(message), sent_at
         except Exception as error:
             if isinstance(error, DeviceNotRegisteredError) or getattr(error, 'push_response', None) is not None:
                 raise
@@ -108,11 +113,10 @@ def _publish_with_recovery(client, message, result, eligible, recovery):
             if (failure['classification'] != 'transient_reject'
                     or recovery['circuit_open'] or attempt == len(PUSH_RETRY_DELAYS)):
                 raise
-            recovery['backed_off'] = True
             time.sleep(PUSH_RETRY_DELAYS[attempt])
             # Consent or token activity can change during backoff.
             if not eligible():
-                return _SKIP_SEND
+                return _SKIP_SEND, None
 
 
 def _still_eligible(device, notification_type):
@@ -125,6 +129,8 @@ def _still_eligible(device, notification_type):
         preference = NOTIFICATION_TYPE_FILTERS.get(notification_type)
         if preference:
             query = query.filter(**{f'user__profile__{preference}': True})
+            row = query.values_list('user__profile__timezone').first()
+            return row is not None and awake(local_now(timezone.now(), row[0]))
         return query.exists()
 
 
@@ -210,6 +216,7 @@ def _record_send(telemetry, ticket, error):
 
 def send_push_notification(
     message, data=None, users=None, notification_type=None, device_token_ids=None, *, kind="unclassified",
+    claims=None,
 ):
     """
     Send push notifications to specified tokens or all registered devices.
@@ -223,10 +230,10 @@ def send_push_notification(
         message (str): The notification message to send
         data (dict, optional): Additional data to send with the notification
         users (list, optional): List of specific users to send to. If None, sends to all registered users.
-        notification_type (str, optional): Type of notification. If not specified, will send to all users regardless of
-            preferences. Defaults to None. Other options: ('upcoming_fast', 'ongoing_fast', 'daily_fast', 'weekly_fast')
+        notification_type (str): A registered preference type or 'manual' for staff and test sends.
         device_token_ids (list, optional): List of specific DeviceToken IDs to send to.
         kind (str, optional): Telemetry kind; independent of preference filtering.
+        claims (dict, optional): PushDelivery ID by user ID. Each is used up once, before that user's first phone.
     
     Returns:
         dict: Contains success status and details about sent/failed notifications
@@ -242,6 +249,14 @@ def send_push_notification(
         'errors': [],
         'transport_errors': []
     }
+
+    if not isinstance(notification_type, str) or (
+        notification_type != 'manual' and notification_type not in NOTIFICATION_TYPE_FILTERS
+    ):
+        error = "Push suppressed due to missing or unknown notification type"
+        logger.error(error)
+        result['errors'].append(error)
+        return result
 
     try:
         logger.info("Starting push notification")
@@ -298,25 +313,36 @@ def send_push_notification(
         telemetry_rows = []
         ledger_entries = []
 
-        recovery = {'backed_off': False, 'transient_rejections': 0, 'circuit_open': False}
+        recovery = {'transient_rejections': 0, 'circuit_open': False}
 
-        # Send notifications
+        # A slow batch can cross 21:00. Only use up a claim at the first
+        # eligible device, then let this worker handle its other phones.
+        claimed = {}
         for device in tokens:
             token = device.token
             payload, telemetry = data, None
             ticket = None
             error = None
+            sent_at = None
             accepted = False
             try:
-                if recovery['backed_off'] and not _still_eligible(device, notification_type):
+                if not _still_eligible(device, notification_type):
                     result['skipped'] += 1
                     continue
+                if claims is not None:
+                    if device.user_id not in claimed:
+                        claimed[device.user_id] = PushDelivery.objects.filter(
+                            pk=claims.get(device.user_id), pending=True,
+                        ).update(pending=False)
+                    if not claimed[device.user_id]:
+                        result['skipped'] += 1
+                        continue
                 if event_type is not None:
                     try:
                         payload, telemetry = _prepare_telemetry(data, message, kind, destination, device)
                     except Exception:
                         logger.warning('Push telemetry preparation skipped')
-                ticket = _publish_with_recovery(
+                ticket, sent_at = _publish_with_recovery(
                     client, PushMessage(
                         to=token,
                         body=message,
@@ -336,7 +362,7 @@ def send_push_notification(
                     _ticket_field(ticket, 'status') == 'error'
                     and _expo_error_code(_ticket_field(ticket, 'details')) == 'DeviceNotRegistered'
                 ):
-                    _deactivate_dead_token(token, result)
+                    _deactivate_dead_token(device, result)
                     continue
 
                 # Acceptance survives local bookkeeping failure. A savepoint
@@ -352,7 +378,7 @@ def send_push_notification(
                 if telemetry is not None:
                     telemetry.update(outcome="provider_rejected", error_code="DeviceNotRegistered")
                 try:
-                    _deactivate_dead_token(token, result)
+                    _deactivate_dead_token(device, result)
                 except Exception as cleanup_error:
                     result['failed'] += 1
                     if len(result['errors']) < TRANSPORT_ERROR_LIMIT:
@@ -371,7 +397,7 @@ def send_push_notification(
                 if len(result['errors']) < TRANSPORT_ERROR_LIMIT:
                     result['errors'].append(type(e).__name__)
             finally:
-                entry = ledger_entry(ticket, device.pk, telemetry)
+                entry = ledger_entry(ticket, device.pk, telemetry, sent_at=sent_at)
                 if entry is not None:
                     ledger_entries.append(entry)
                 if telemetry is not None:
@@ -402,4 +428,4 @@ def send_push_notification(
     except Exception as exc:
         logger.error('Unexpected push send failure: %s', type(exc).__name__)
         result['errors'].append(type(exc).__name__)
-        return result 
+        return result

@@ -563,6 +563,9 @@ class PrayerRequest(models.Model):
                     }
                 )
 
+            from notifications.delivery import record_update
+
+            record_update(locked.pk, [locked.requester_id])
             return locked, True
 
     def get_acceptance_count(self):

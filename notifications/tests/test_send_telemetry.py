@@ -12,6 +12,7 @@ from exponent_server_sdk import DeviceNotRegisteredError, PushTicket
 
 from events.event_schema import EVENT_SCHEMA_VERSION, NOTIFICATION_DESTINATIONS, NOTIFICATION_KINDS
 from events.models import Event, EventType
+from notifications.constants import NOTIFICATION_TYPE_FILTERS
 from notifications.models import DeviceToken
 from notifications.tasks import send_push_notification_task, send_push_notification_to_users_task
 from notifications.utils import EXPO_ERROR_CODES, _device_token_log_id, notification_destination, send_push_notification
@@ -21,6 +22,7 @@ from tests.base import BaseTestCase
 @override_settings(NOTIFICATION_TELEMETRY_ENABLED=True)
 class SendTelemetryTests(BaseTestCase):
     def setUp(self):
+        self.enterContext(patch('notifications.utils.awake', return_value=True))
         self.user = self.create_user()
         self.device = DeviceToken.objects.create(
             user=self.user, token='ExponentPushToken[telemetry-private]', device_type='ios',
@@ -40,7 +42,7 @@ class SendTelemetryTests(BaseTestCase):
 
     def send(self, **kwargs):
         return send_push_notification(
-            self.message, self.data, users=[self.user], kind='prayer_thanks', **kwargs,
+            self.message, self.data, users=[self.user], notification_type='manual', kind='prayer_thanks', **kwargs,
         )
 
     def rows(self):
@@ -182,6 +184,7 @@ class SendTelemetryTests(BaseTestCase):
 
     @override_settings(NOTIFICATION_TELEMETRY_ENABLED=False)
     def test_flag_off_does_not_import_events_or_prepare_telemetry(self):
+        self.create_profile(user=self.user, receive_ongoing_fast_push_notifications=True)
         original_import = builtins.__import__
 
         def without_events(name, *args, **kwargs):
@@ -250,7 +253,7 @@ class SendTelemetryTests(BaseTestCase):
     def test_unknown_kind_platform_and_oversize_payload(self):
         DeviceToken.objects.filter(pk=self.device.pk).update(device_type=None)
         self.data['private'] = 'x' * 4096
-        result = send_push_notification(self.message, self.data, users=[self.user], kind='private-kind')
+        result = send_push_notification(self.message, self.data, users=[self.user], notification_type='manual', kind='private-kind')
         self.assertEqual(result['sent'], 1)
         self.assertEqual(self.publish.call_args.args[0].data, self.data)
         row = self.rows().get()
@@ -317,10 +320,24 @@ class SendTelemetryTests(BaseTestCase):
     def production_notification_calls(self, source, path):
         names = {'send_push_notification', 'send_push_notification_task', 'send_push_notification_to_users_task'}
         calls = []
-        for node in ast.walk(ast.parse(source)):
+        tree = ast.parse(source)
+        fast_queue_calls = {
+            call for fn in tree.body if isinstance(fn, ast.FunctionDef) and fn.name == '_queue_fast_pushes'
+            for call in ast.walk(fn) if isinstance(call, ast.Call)
+        }
+        for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
             func = node.func
+            if isinstance(func, ast.Name) and func.id == 'queue_encouragement':
+                self.assertIsInstance(node.args[0], ast.Constant)
+                self.assertIn(node.args[0].value, NOTIFICATION_KINDS)
+                continue
+            if isinstance(func, ast.Name) and func.id == '_queue_fast_pushes':
+                self.assertIsInstance(node.args[0], ast.Constant)
+                self.assertIn(node.args[0].value, NOTIFICATION_KINDS)
+                self.assertIn(node.args[0].value, NOTIFICATION_TYPE_FILTERS)
+                continue
             queued = isinstance(func, ast.Attribute) and func.attr in {'delay', 'apply_async'}
             if queued:
                 func = func.value
@@ -331,6 +348,23 @@ class SendTelemetryTests(BaseTestCase):
                     any(kw.arg == 'kind' for kw in node.keywords),
                     f'{path}:{node.lineno}: queued kinds must use telemetry_task_kwargs',
                 )
+            if node in fast_queue_calls:
+                self.assertEqual(path.name, 'tasks.py')
+                self.assertEqual(ast.unparse(node.func), 'send_push_notification_task.delay')
+                self.assertEqual(ast.unparse(node.args[3]), 'notification_type')
+                continue
+            if queued:
+                if func.id == 'send_push_notification_to_users_task':
+                    self.assertEqual(path.name, 'admin.py')
+                    self.assertIn('device_token_ids', {kw.arg for kw in node.keywords})
+                else:
+                    push_type = next((kw.value for kw in node.keywords if kw.arg == 'notification_type'),
+                                     node.args[3] if len(node.args) > 3 else None)
+                    self.assertIsInstance(push_type, ast.Constant, f'{path}:{node.lineno}')
+                    if path == Path(__file__).resolve().parents[1] / 'views.py':
+                        self.assertEqual(push_type.value, 'manual')
+                    else:
+                        self.assertIn(push_type.value, NOTIFICATION_TYPE_FILTERS)
             calls.append((path, node))
         return calls
 
@@ -366,7 +400,10 @@ class SendTelemetryTests(BaseTestCase):
                     kinds = [node.args[3]]
             self.assertEqual(len(kinds), 1, f'{path}:{node.lineno}')
             kind = kinds[0]
-            if isinstance(kind, ast.Name):
+            if isinstance(kind, ast.Name) and ast.unparse(node.func) == 'send_push_notification_task.delay':
+                self.assertEqual((path.name, kind.id), ('tasks.py', 'kind'))
+                self.assertEqual(next(kw.value.value for kw in node.keywords if kw.arg == 'notification_type'), 'encouragement')
+            elif isinstance(kind, ast.Name):
                 self.assertEqual((path.name, ast.unparse(node.func), kind.id), ('tasks.py', 'send_push_notification', 'kind'))
             else:
                 self.assertIsInstance(kind, ast.Constant)
@@ -419,5 +456,6 @@ class SendTelemetryTests(BaseTestCase):
         self.publish.assert_called_once()
 
     def test_notification_type_supplies_default_kind(self):
+        self.create_profile(user=self.user, receive_ongoing_fast_push_notifications=True)
         send_push_notification(self.message, self.data, users=[self.user], notification_type='culmination_feast')
         self.assertEqual(self.rows().get().data['kind'], 'culmination_feast')

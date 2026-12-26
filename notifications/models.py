@@ -1,4 +1,5 @@
 """Models for notifications app."""
+import uuid
 import logging
 import re
 
@@ -291,3 +292,27 @@ class PromoEmailImage(models.Model):
                 # In production with S3, the URL is already absolute
                 return self.image.url
         return ''
+
+
+class PushDelivery(models.Model):
+    """One push occasion per person. Never store push copy.
+
+    pending means not sent yet. The sender clears it just before the first phone,
+    so a repeated or replaced job finds nothing to send.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    # Django deletes these rows with the account. A database constraint would block
+    # account deletion by code that predates this model, during a deploy or rollback.
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, db_constraint=False)
+    kind = models.CharField(max_length=32)
+    occasion = models.CharField(max_length=80)
+    encouragement_day = models.DateField(null=True)
+    created_at = models.DateTimeField(db_index=True)
+    pending = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['user', 'occasion'], name='unique_push_occasion'),
+            models.UniqueConstraint(fields=["user", "encouragement_day"], name="unique_encouragement_day"),
+        ]

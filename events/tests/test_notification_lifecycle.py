@@ -66,7 +66,9 @@ class NotificationLifecycleTests(BaseTestCase):
     def test_vocabulary_and_reporting_groups(self):
         from notifications.constants import NOTIFICATION_TYPE_FILTERS
 
-        self.assertTrue(set(NOTIFICATION_TYPE_FILTERS) <= NOTIFICATION_KINDS)
+        # These settings group several senders or use a distinct telemetry kind.
+        self.assertEqual(set(NOTIFICATION_TYPE_FILTERS) - NOTIFICATION_KINDS,
+                         {'encouragement', 'prayer_nudge', 'prayer_updates'})
         self.assertNotIn('post_fast', NOTIFICATION_KINDS)
         self.assertEqual(list(NOTIFICATION_REPORTING_GROUPS), sorted(NOTIFICATION_KINDS))
         self.assertEqual(set(NOTIFICATION_REPORTING_GROUPS), NOTIFICATION_KINDS)

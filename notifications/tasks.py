@@ -1,13 +1,14 @@
 from celery import shared_task
-from notifications.utils import send_push_notification, telemetry_task_kwargs
+from notifications.utils import TRANSPORT_ERROR_LIMIT, send_push_notification, telemetry_task_kwargs
 from hub.models import Fast, Devotional, FastParticipation
 from hub.models import Profile
-from hub.models import Day
 from django.utils import timezone
 from datetime import timedelta
+from collections import defaultdict
+from contextlib import contextmanager
+from .delivery import CLAIM_LIFETIME, audience, claim_day, claim_encouragement, ready_updates
 from hub.models import User
-from django.db.models import OuterRef, Subquery, Count, Q
-from django.core.cache import cache
+from django.db.models import Min, Count, Q
 import logging
 import time
 from .constants import (
@@ -17,7 +18,7 @@ from .constants import (
     PRAYER_NUDGE_SINGLE_MESSAGE, PRAYER_NUDGE_MULTIPLE_MESSAGE,
 )
 from .utils import is_weekly_fast
-from .models import PromoEmail
+from .models import PromoEmail, PushDelivery
 from .email_quota import (
     get_email_count as get_email_count,
     increment_email_count as increment_email_count,
@@ -25,10 +26,6 @@ from .email_quota import (
     release_email_quota,
 )
 
-# Shared re-engagement nudge deduplication: tasks 4 and 5 use the same key
-# so a user only ever receives one re-engagement push per 7-day window.
-_REENGAGEMENT_CACHE_KEY = 'bahk:reengagement_nudge:{user_id}'
-_REENGAGEMENT_TTL = 7 * 24 * 60 * 60  # 7 days
 _INACTIVITY_DAYS = 5
 from django.core.mail import EmailMultiAlternatives
 from django.template.loader import render_to_string
@@ -125,11 +122,10 @@ def send_post_fast_encouragement_task(completed_on=None):
     return sent
 
 
-# TODO: These tasks are not functional if the app has more than one church with active fasts.
-# We need to update the tasks to send notifications to all churches when there are multiple churches.
-
 @shared_task
-def send_push_notification_task(message, data=None, user_ids=None, notification_type=None, *, kind="unclassified"):
+def send_push_notification_task(
+    message, data=None, user_ids=None, notification_type=None, *, kind="unclassified", claim_ids=None,
+):
     """
     Send push notifications to a list of users by their IDs.
 
@@ -140,7 +136,8 @@ def send_push_notification_task(message, data=None, user_ids=None, notification_
         message (str): The notification message.
         data (dict, optional): Additional data payload.
         user_ids (list, optional): List of user IDs to send to.
-        notification_type (str, optional): Notification type for preference filtering.
+        notification_type (str): Registered preference type or 'manual'.
+        claim_ids (list, optional): PushDelivery IDs. Only people with a recent unsent claim get the push.
     """
     from django.contrib.auth import get_user_model
     User = get_user_model()
@@ -149,18 +146,48 @@ def send_push_notification_task(message, data=None, user_ids=None, notification_
         logger.warning("send_push_notification_task called with no user_ids")
         return
 
-    users = list(User.objects.filter(id__in=user_ids, is_active=True))
-    if not users:
+    claims = None
+    if claim_ids is not None:
+        claims = dict(PushDelivery.objects.filter(
+            pk__in=claim_ids, pending=True, created_at__gt=timezone.now() - CLAIM_LIFETIME,
+        ).values_list('user_id', 'pk'))
+        user_ids = [uid for uid in user_ids if uid in claims]
+        if not user_ids:
+            logger.warning("send_push_notification_task: claims already used or too old")
+            return
+
+    # Keep the old bulk sender's receipt/telemetry flush boundary. Fast and
+    # weekly jobs retain their existing call-wide transport recovery budget.
+    chunk_size = len(user_ids)
+    if notification_type in ('encouragement', 'prayer_nudge', 'prayer_updates'):
+        user_ids = list(dict.fromkeys(user_ids))
+        chunk_size = 100
+
+    result = None
+    for start in range(0, len(user_ids), chunk_size):
+        users = list(User.objects.filter(id__in=user_ids[start:start + chunk_size], is_active=True))
+        if not users:
+            continue
+        batch = send_push_notification(
+            message=message, data=data, users=users, notification_type=notification_type, kind=kind, claims=claims,
+        )
+        if result is None:
+            result = batch
+            continue
+
+        for field in ('sent', 'failed', 'skipped', 'transport_errors_omitted'):
+            result[field] += batch[field]
+        result['success'] |= batch['success']
+        result['circuit_open'] |= batch['circuit_open']
+        result['invalid_tokens'].extend(batch['invalid_tokens'])
+        result['errors'] = (result['errors'] + batch['errors'])[:TRANSPORT_ERROR_LIMIT]
+        errors = result['transport_errors'] + batch['transport_errors']
+        result['transport_errors'] = errors[:TRANSPORT_ERROR_LIMIT]
+        result['transport_errors_omitted'] += max(0, len(errors) - TRANSPORT_ERROR_LIMIT)
+
+    if result is None:
         logger.warning("send_push_notification_task: no active users found among %d targets", len(user_ids))
         return
-
-    result = send_push_notification(
-        message=message,
-        data=data,
-        users=users,
-        notification_type=notification_type,
-        kind=kind,
-    )
     logger.info(
         "send_push_notification_task result: sent=%d, failed=%d, skipped=%d, circuit_open=%s",
         result.get('sent', 0),
@@ -174,7 +201,7 @@ def send_push_notification_task(message, data=None, user_ids=None, notification_
 @shared_task
 def send_push_notification_to_users_task(message, data=None, user_ids=None, device_token_ids=None, *, kind="unclassified"):
     """
-    Send push notifications to a list of users or device tokens in chunks of 100.
+    Send manual pushes to selected device tokens in chunks of 100.
 
     This task is used by the admin interface when sending to more than 100
     device tokens so that the HTTP request does not time out.
@@ -182,12 +209,11 @@ def send_push_notification_to_users_task(message, data=None, user_ids=None, devi
     Args:
         message (str): The notification message to send.
         data (dict, optional): Additional data payload.
-        user_ids (list): List of user IDs to send notifications to.
+        user_ids (list): Legacy untyped jobs are accepted but suppressed.
         device_token_ids (list): List of DeviceToken IDs to send notifications to.
     """
-    target_ids = device_token_ids or user_ids
-    if not target_ids:
-        logger.warning("send_push_notification_to_users_task called with no target ids")
+    if not device_token_ids:
+        logger.error("Push suppressed because legacy user jobs lack a notification type")
         return
 
     chunk_size = 100
@@ -197,13 +223,12 @@ def send_push_notification_to_users_task(message, data=None, user_ids=None, devi
     total_skipped = 0
     circuit_open = False
 
-    for i in range(0, len(target_ids), chunk_size):
-        chunk = target_ids[i:i + chunk_size]
+    for i in range(0, len(device_token_ids), chunk_size):
         result = send_push_notification(
             message=message,
             data=data,
-            users=None if device_token_ids else chunk,
-            device_token_ids=chunk if device_token_ids else None,
+            notification_type='manual',
+            device_token_ids=device_token_ids[i:i + chunk_size],
             kind=kind,
         )
         total_sent += result['sent']
@@ -214,7 +239,7 @@ def send_push_notification_to_users_task(message, data=None, user_ids=None, devi
 
     logger.info(
         "Chunked push notification complete: sent=%d, failed=%d, invalid_tokens=%d, total_targets=%d, skipped=%d, circuit_open=%s",
-        total_sent, total_failed, total_invalid, len(target_ids), total_skipped, circuit_open
+        total_sent, total_failed, total_invalid, len(device_token_ids), total_skipped, circuit_open
     )
 
 @shared_task
@@ -491,170 +516,142 @@ def get_target_users(promo):
     
     return users
 
+def _fast_push_data(fast):
+    return {"screen": f"fast/{fast.id}", "fast_id": fast.id, "fast_name": fast.name}
+
+
+def _fast_reminder_groups(fasts, users):
+    """Choose one eligible membership per user, preferring non-weekly fasts then lower IDs."""
+    candidates = {fast.pk: fast for fast in fasts}
+    weekly = {pk for pk, fast in candidates.items() if is_weekly_fast(fast)}
+    memberships = Profile.objects.filter(fasts__in=candidates, user_id__in=users).values_list(
+        'user_id', 'fasts__pk', 'include_weekly_fasts_in_notifications',
+    )
+    choices = {}
+    for user_id, fast_id, opted_in in memberships.iterator():
+        if fast_id in weekly and not opted_in:
+            continue
+        rank = (fast_id in weekly, fast_id)
+        if user_id not in choices or rank < choices[user_id]:
+            choices[user_id] = rank
+
+    groups = {}
+    for user_id, (_, fast_id) in choices.items():
+        groups.setdefault(fast_id, []).append(user_id)
+    for fast_id, user_ids in groups.items():
+        yield candidates[fast_id], user_ids
+
+
+@contextmanager
+def release_on_failure(ids):
+    try:
+        yield
+    except Exception:
+        # The queue may have taken the job anyway. If its worker already sent, keep
+        # the claim. Otherwise that job finds no claim, and a later run can retry.
+        PushDelivery.objects.filter(pk__in=ids, pending=True).delete()
+        raise
+
+
+def _claim_ids(claims):
+    return [str(pk) for pk in claims.values()]
+
+
+def _queue_fast_pushes(notification_type, batches):
+    now = timezone.now()
+    failed = []
+    for day, users in audience(notification_type, now).items():
+        for message, data, candidates in batches(day, users):
+            claims = claim_day(notification_type, day, candidates, now)
+            if not claims:
+                continue
+            try:
+                with release_on_failure(claims.values()):
+                    send_push_notification_task.delay(
+                        message, data, list(claims), notification_type, claim_ids=_claim_ids(claims),
+                    )
+            except Exception:
+                failed.append(data['fast_id'])
+                logger.exception('Failed to queue %s for fast %s', notification_type, data['fast_id'])
+    if failed:
+        raise RuntimeError(f'Failed to queue {notification_type} for fast IDs {failed}')
+
+
 @shared_task
 def send_upcoming_fast_push_notification_task():
-    tomorrow = timezone.now().date() + timedelta(days=2)
-    three_days_from_now = tomorrow + timedelta(days=3)
+    _queue_fast_pushes('upcoming_fast', _upcoming_fast_batches)
 
-    # Subquery to find the next fast for each profile within the next three days
-    next_fast_subquery = Day.objects.filter(
-        fast__profiles__id=OuterRef('pk'),
-        date__gt=tomorrow,
-        date__lt=three_days_from_now
-    ).order_by('date').values('fast__id')[:1]
 
-    # Filter profiles based on the subquery
-    profiles = Profile.objects.annotate(
-        next_fast_id=Subquery(next_fast_subquery)
-    ).filter(next_fast_id__isnull=False)
+def _upcoming_fast_batches(today, users):
+    target = today + timedelta(days=3)
+    fasts = Fast.objects.annotate(first_day=Min('days__date')).filter(first_day=target)
+    return (
+        (UPCOMING_FAST_MESSAGE.replace('{fast_name}', fast.name, 1), _fast_push_data(fast), user_ids)
+        for fast, user_ids in _fast_reminder_groups(fasts, users)
+    )
 
-    # Get the upcoming fasts
-    upcoming_fasts = Fast.objects.filter(id__in=profiles.values('next_fast_id'))
 
-    if upcoming_fasts:
-        upcoming_fast_to_display = upcoming_fasts[0]
-        # Get the users associated with the upcoming fasts
-        users_to_notify = User.objects.filter(profile__in=profiles)
-        # if upcoming fast is a weekly fast, only include users who have turned on weekly fast notifications
-        if is_weekly_fast(upcoming_fast_to_display):
-            users_to_notify = users_to_notify.filter(profile__include_weekly_fasts_in_notifications=True)
+def _ongoing_fast_batches(today, users):
+    groups = dict(_fast_reminder_groups(Fast.objects.filter(days__date=today), users))
+    titles = {}
+    devotionals = Devotional.objects.filter(
+        day__date=today, day__fast__in=groups, language_code='en',
+    ).order_by('order', 'pk')
+    for fast_id, title in devotionals.values_list('day__fast_id', 'video__title'):
+        titles.setdefault(fast_id, title)
 
-        message = UPCOMING_FAST_MESSAGE.replace('{fast_name}', str(upcoming_fast_to_display.name), 1)
-        data = {
-            "fast_id": upcoming_fast_to_display.id,
-            "fast_name": upcoming_fast_to_display.name,
-        }
-
-        if len(users_to_notify) > 0:
-            send_push_notification_task.delay(
-                message, data, list(users_to_notify.values_list('id', flat=True)),
-                'upcoming_fast',
-            )
-            logger.info(f'Push Notification: Fast reminder sent to {len(users_to_notify)} users for upcoming fasts')
+    for fast, user_ids in groups.items():
+        title = titles.get(fast.pk)
+        if title:
+            message = ONGOING_FAST_WITH_DEVOTIONAL_MESSAGE.replace(
+                '{fast_name}', fast.name, 1
+            ).replace('{devotional_title}', title, 1)
         else:
-            logger.info("Push Notification: No users to notify for upcoming fasts")
-    else:
-        logger.info("Push Notification: No upcoming fasts found")
+            message = ONGOING_FAST_MESSAGE.replace('{fast_name}', fast.name, 1)
+        yield message, _fast_push_data(fast), user_ids
+
 
 @shared_task
 def send_ongoing_fast_push_notification_task():
-    # query ongoing fasts
-    ongoing_fasts = Fast.objects.filter(days__date=timezone.now().date())
+    _queue_fast_pushes('ongoing_fast', _ongoing_fast_batches)
 
-    if ongoing_fasts:
-        ongoing_fast_to_display = ongoing_fasts[0] 
-        # filter users who are joined to ongoing fasts
-        users_to_notify = User.objects.filter(profile__fasts__in=ongoing_fasts).distinct()
-        # if fast is a weekly fast, only include users who have turned on weekly fast notifications
-        if is_weekly_fast(ongoing_fast_to_display):
-            users_to_notify = users_to_notify.filter(profile__include_weekly_fasts_in_notifications=True)
-            
-        # Check if there's a devotional for today
-        today_devotional = Devotional.objects.filter(
-            day__date=timezone.now().date(),
-            day__fast=ongoing_fast_to_display
-        ).first()
-        
-        # Choose message based on whether there's a devotional
-        if today_devotional and today_devotional.video and today_devotional.video.title:
-            message = ONGOING_FAST_WITH_DEVOTIONAL_MESSAGE.replace(
-                '{fast_name}', str(ongoing_fast_to_display.name), 1
-            ).replace(
-                '{devotional_title}', str(today_devotional.video.title), 1
-            )
-            data = {
-                "fast_id": ongoing_fast_to_display.id,
-                "fast_name": ongoing_fast_to_display.name
-            }
-        else:
-            message = ONGOING_FAST_MESSAGE.replace('{fast_name}', str(ongoing_fast_to_display.name), 1)
-            data = {
-                "fast_id": ongoing_fast_to_display.id,
-                "fast_name": ongoing_fast_to_display.name,
-            }
 
-        if len(users_to_notify) > 0:
-            send_push_notification_task.delay(
-                message, data, list(users_to_notify.values_list('id', flat=True)),
-                'ongoing_fast',
-            )
-            logger.info(f'Push Notification: Fast reminder sent to {len(users_to_notify)} users for ongoing fasts')
-        else:
-            logger.info("Push Notification: No users to notify for ongoing fasts")
-    else:
-        logger.info("Push Notification: No ongoing fasts found")
+def _daily_fast_batches(today, users):
+    fasts = Fast.objects.filter(days__date=today).distinct()
+    by_church = {}
+    for fast in sorted(fasts, key=lambda fast: (is_weekly_fast(fast), fast.pk)):
+        by_church.setdefault(fast.church_id, fast)
+
+    weekly_churches = {pk for pk, fast in by_church.items() if is_weekly_fast(fast)}
+    profiles = Profile.objects.filter(church_id__in=by_church, user_id__in=users).exclude(
+        church_id__in=weekly_churches, include_weekly_fasts_in_notifications=False,
+    )
+    groups = {}
+    for church_id, user_id in profiles.values_list('church_id', 'user_id').iterator():
+        groups.setdefault(church_id, []).append(user_id)
+
+    for church_id, user_ids in groups.items():
+        fast = by_church[church_id]
+        yield DAILY_FAST_MESSAGE.replace('{fast_name}', fast.name, 1), _fast_push_data(fast), user_ids
+
 
 @shared_task
 def send_daily_fast_push_notification_task():
-    # query today's fast
-    today = Day.objects.filter(date=timezone.now().date()).first()
-    if not today:
-        # Log and return
-        logger.info("Push Notification: No Day entry found for today")
-        return
-        
-    today_fast = today.fast
-    if not today_fast:
-        # Log and return
-        logger.info("Push Notification: Day exists but has no associated Fast")
-        return
-        
-    # filter users who are joined to today's fast
-    users_to_notify = User.objects.filter(profile__church=today_fast.church).distinct()
-    # if fast is a weekly fast, only include users who have turned on weekly fast notifications
-    if is_weekly_fast(today_fast):
-        users_to_notify = users_to_notify.filter(profile__include_weekly_fasts_in_notifications=True)
-
-    # send push notification to each user
-    message = DAILY_FAST_MESSAGE.replace('{fast_name}', str(today_fast.name), 1)
-    data = {
-        "fast_id": today_fast.id,
-        "fast_name": today_fast.name,
-    }
-
-    if len(users_to_notify) > 0:
-        send_push_notification_task.delay(
-            message, data, list(users_to_notify.values_list('id', flat=True)),
-            'daily_fast',
-        )
-        logger.info(f'Push Notification: Fast reminder sent to {len(users_to_notify)} users for daily fasts')
-    else:
-        logger.info("Push Notification: No users to notify for daily fasts")
+    _queue_fast_pushes('daily_fast', _daily_fast_batches)
 
 
-@shared_task
-def send_culmination_feast_push_notification_task():
-    """
-    Send push notifications to users on the culmination feast date of their joined fasts.
-    
-    This task finds all fasts where today is the culmination feast date and sends
-    a push notification to all users who have joined those fasts. The notification
-    uses the culmination_feast_salutation if available, otherwise falls back to a
-    default message.
-    """
-    today = timezone.now().date()
-    
-    # Find all fasts where today is the culmination feast date
-    fasts_with_feast_today = Fast.objects.filter(culmination_feast_date=today)
-    
-    if not fasts_with_feast_today.exists():
-        logger.info("Push Notification: No culmination feast dates for today")
-        return
-    
-    # Process each fast with a feast today
-    for fast in fasts_with_feast_today:
-        # Skip weekly fasts; they have no culmination feast
-        if is_weekly_fast(fast):
-            logger.info(f"Push Notification: Skipping weekly fast {fast.name} for feast notifications")
-            continue
-        
-        # Get users who have joined this fast
-        users_to_notify = User.objects.filter(profile__fasts=fast).distinct()
-        
-        if not users_to_notify.exists():
-            logger.info(f"Push Notification: No users to notify for culmination feast of {fast.name}")
-            continue
-        
+def _culmination_feast_batches(today, users):
+    fasts = Fast.objects.filter(culmination_feast_date=today)
+    eligible = {fast.pk: fast for fast in fasts if not is_weekly_fast(fast)}
+    memberships = Profile.objects.filter(
+        fasts__in=eligible, user_id__in=users,
+    ).values_list('fasts__pk', 'user_id')
+    groups = {}
+    for fast_id, user_id in memberships.iterator():
+        groups.setdefault(fast_id, []).append(user_id)
+
+    for fast_id, user_ids in groups.items():
+        fast = eligible[fast_id]
         # Determine the message content
         if fast.culmination_feast_salutation:
             message = fast.culmination_feast_salutation
@@ -666,140 +663,69 @@ def send_culmination_feast_push_notification_task():
         
         # Prepare notification data
         data = {
-            "fast_id": fast.id,
-            "fast_name": fast.name,
+            **_fast_push_data(fast),
             "culmination_feast": fast.culmination_feast or "",
         }
-        
-        # Send the push notification
-        send_push_notification_task.delay(
-            message, data, list(users_to_notify.values_list('id', flat=True)),
-            'culmination_feast',
-        )
-        logger.info(
-            f'Push Notification: Culmination feast notification sent to {len(users_to_notify)} users '
-            f'for {fast.name} ({fast.culmination_feast or "unnamed feast"})'
-        )
+        yield message, data, user_ids
+
+
+@shared_task
+def send_culmination_feast_push_notification_task():
+    _queue_fast_pushes('culmination_feast', _culmination_feast_batches)
 
 
 @shared_task
 def send_weekly_prayer_request_push_notification_task():
-    """
-    Send weekly push notifications about available prayer requests.
-
-    This task sends a notification to users about how many prayer requests
-    they can participate in this week (i.e., *active approved* requests they
-    have not accepted yet).
-
-    Users are only notified if they have at least one unaccepted request.
-
-    This task should run weekly on Sunday at 6:00 PM.
-    """
-    from prayers.models import PrayerRequest
-    from prayers.models import PrayerRequestAcceptance
+    from prayers.models import PrayerRequest, PrayerRequestAcceptance
     from notifications.constants import WEEKLY_PRAYER_REQUEST_MESSAGE
-    from django.db.models import Count
 
-    # Get all active approved prayer requests
-    active_requests = PrayerRequest.objects.get_active_approved()
+    now = timezone.now()
+    for day, users in audience('weekly_prayer_requests', now).items():
+        active = PrayerRequest.objects.get_active_approved()
+        total = active.count()
+        if not total:
+            return
+        accepted = dict(PrayerRequestAcceptance.objects.filter(
+            prayer_request__in=active, user_id__in=users,
+        ).values('user_id').annotate(n=Count('prayer_request_id', distinct=True)).values_list('user_id', 'n'))
+        counts = {uid: total - accepted.get(uid, 0) for uid in users if accepted.get(uid, 0) < total}
+        claims = claim_day('weekly_prayer_requests', day, counts, now)
+        with release_on_failure(claims.values()):
+            for count, group in claimed_groups(claims, counts):
+                message = WEEKLY_PRAYER_REQUEST_MESSAGE.format(
+                    count=count, verb='is' if count == 1 else 'are', plural_suffix='' if count == 1 else 's',
+                )
+                send_push_notification_task.delay(
+                    message, {'screen': 'prayer-requests'}, list(group), 'weekly_prayer_requests',
+                    claim_ids=_claim_ids(group),
+                )
 
-    if not active_requests.exists():
-        logger.info("Push Notification: No active prayer requests found for weekly notification")
-        return
 
-    total_active_requests = active_requests.count()
-
-    # Get users with active profiles and preference enabled
-    users_with_preferences = User.objects.filter(
-        is_active=True,
-        profile__isnull=False,
-        profile__receive_weekly_prayer_request_push_notifications=True,
-    ).select_related('profile')
-
-    if not users_with_preferences.exists():
-        logger.info("Push Notification: No users with weekly prayer request notifications enabled")
-        return
-
-    # Compute accepted active requests per user in a single query
-    accepted_counts_by_user_id = {
-        row["user_id"]: row["accepted_count"]
-        for row in PrayerRequestAcceptance.objects.filter(
-            prayer_request__in=active_requests,
-            user__in=users_with_preferences,
-        )
-        .values("user_id")
-        .annotate(accepted_count=Count("prayer_request_id", distinct=True))
-    }
-
-    # Group recipients by their personalized unaccepted count so we can send
-    # one notification per distinct count value (avoids per-user sends).
-    users_by_unaccepted_count = {}
-    total_users_to_notify = 0
-
-    for user in users_with_preferences:
-        accepted_count = accepted_counts_by_user_id.get(user.id, 0)
-        unaccepted_count = max(total_active_requests - accepted_count, 0)
-
-        if unaccepted_count <= 0:
-            continue
-
-        users_by_unaccepted_count.setdefault(unaccepted_count, []).append(user)
-        total_users_to_notify += 1
-
-    if total_users_to_notify == 0:
-        logger.info("Push Notification: No users with unaccepted prayer requests")
-        return
-
-    # Deep link payload to prayer requests screen
-    data = {
-        "screen": "prayer-requests"
-    }
-
-    # Send notifications grouped by personalized count
-    for unaccepted_count, users_to_notify in users_by_unaccepted_count.items():
-        plural_suffix = "" if unaccepted_count == 1 else "s"
-        verb = "is" if unaccepted_count == 1 else "are"
-        message = WEEKLY_PRAYER_REQUEST_MESSAGE.format(
-            count=unaccepted_count,
-            verb=verb,
-            plural_suffix=plural_suffix,
-        )
-
-        send_push_notification_task.delay(
-            message,
-            data,
-            [u.id for u in users_to_notify],
-            'weekly_prayer_requests',
-        )
-
-    logger.info(
-        f'Push Notification: Weekly prayer request notification sent to '
-        f'{total_users_to_notify} users ({total_active_requests} total active requests)'
-    )
+def claimed_groups(claims, keys):
+    """Group after bulk claiming. On failure release this and all unqueued groups."""
+    groups = defaultdict(dict)
+    for uid, pk in claims.items():
+        groups[keys[uid]][uid] = pk
+    for key, group in groups.items():
+        yield key, group
+        for uid in group:
+            del claims[uid]
 
 
 @shared_task
 def send_fast_nonjoin_nudge_task():
-    """
-    On days 2, 10, and 20 of an active fast, nudge church members who haven't joined.
+    now = timezone.now()
+    for day, users in audience('encouragement', now, window='nudge_nonjoin').items():
+        _nonjoin(day, users, now)
 
-    Message: "Join X others participating in the FAST NAME"
-    Deep link: fast/{id}
-    No per-user deduplication — three nudges across the fast period is intentional.
-    """
-    today = timezone.now().date()
+
+def _nonjoin(today, users, now):
     nudge_days = {2, 10, 20}
 
-    active_fasts = Fast.objects.filter(days__date=today).prefetch_related('days').distinct()
+    active_fasts = Fast.objects.annotate(first_day=Min('days__date')).filter(days__date=today).distinct()
 
     for fast in active_fasts:
-        start_date = (
-            fast.days.order_by('date').values_list('date', flat=True).first()
-        )
-        if not start_date:
-            continue
-
-        days_elapsed = (today - start_date).days
+        days_elapsed = (today - fast.first_day).days
         current_day = days_elapsed if fast.has_day_zero else days_elapsed + 1
 
         if current_day not in nudge_days:
@@ -810,7 +736,8 @@ def send_fast_nonjoin_nudge_task():
             continue
 
         non_joiners = User.objects.filter(
-            profile__church=fast.church,
+            profile__church_id=fast.church_id, pk__in=users,
+            profile__receive_encouragement_push_notifications=True,
             is_active=True,
         ).exclude(profile__fasts=fast)
 
@@ -823,206 +750,143 @@ def send_fast_nonjoin_nudge_task():
         ).replace(
             '{fast_name}', str(fast.name), 1,
         )
-        send_push_notification_to_users_task.delay(
-            message=message,
-            data={'screen': f'fast/{fast.id}'},
-            user_ids=user_ids,
-            **telemetry_task_kwargs('nudge_nonjoin'),
-        )
-        logger.info(
-            f'Push Notification: Non-joiner nudge for {fast.name} (day {current_day}) '
-            f'sent to {len(user_ids)} users'
-        )
+        queue_encouragement('nudge_nonjoin', user_ids, now, message, f'fast/{fast.id}')
+
+
+def queue_encouragement(kind, users, now, message, screen, event=None):
+    claims = claim_encouragement(kind, users, now, event)
+    if claims:
+        with release_on_failure(claims.values()):
+            send_push_notification_task.delay(
+                message=message, data={'screen': screen}, user_ids=list(claims),
+                claim_ids=_claim_ids(claims), notification_type='encouragement', **telemetry_task_kwargs(kind),
+            )
+
+
+def _inactive_users(now):
+    from events.models import Event, EventType
+
+    recent = Event.objects.filter(
+        event_type__code__in=[EventType.APP_OPEN, EventType.SESSION_START],
+        timestamp__gte=now - timedelta(days=_INACTIVITY_DAYS), user__isnull=False,
+    )
+    return User.objects.filter(
+        is_active=True, profile__receive_encouragement_push_notifications=True,
+    ).exclude(pk__in=recent.values('user_id'))
 
 
 @shared_task
 def send_inactive_fast_member_nudge_task():
-    """
-    Nudge users who joined an active fast but haven't opened the app in 5+ days.
-
-    Uses a shared Redis key with send_activity_feed_nudge_task so a user only
-    receives one re-engagement push per 7-day window regardless of which task fires.
-
-    Runs at 10 AM — before the activity feed nudge at 11 AM — so the fast-context
-    message takes priority when both conditions apply.
-    """
-    from events.models import Event, EventType
-
-    today = timezone.now().date()
-    cutoff = timezone.now() - timedelta(days=_INACTIVITY_DAYS)
-
-    active_fasts = Fast.objects.filter(days__date=today).distinct()
-    if not active_fasts.exists():
-        logger.info('Push Notification: No active fasts for inactive member nudge')
-        return
-
-    recently_active_ids = set(
-        Event.objects.filter(
-            event_type__code__in=[EventType.APP_OPEN, EventType.SESSION_START],
-            timestamp__gte=cutoff,
-            user__isnull=False,
-        ).values_list('user_id', flat=True).distinct()
-    )
-
-    total_sent = 0
-    for fast in active_fasts:
-        inactive_joined = list(
-            User.objects.filter(
-                profile__fasts=fast,
-                is_active=True,
-            ).exclude(id__in=recently_active_ids).values_list('id', flat=True)
-        )
-
-        if not inactive_joined:
-            continue
-
-        cache_keys = {uid: _REENGAGEMENT_CACHE_KEY.format(user_id=uid) for uid in inactive_joined}
-        cached = cache.get_many(list(cache_keys.values()))
-        eligible_ids = [uid for uid, key in cache_keys.items() if key not in cached]
-
-        if not eligible_ids:
-            continue
-
-        send_push_notification_to_users_task.delay(
-            message=INACTIVE_FAST_MEMBER_MESSAGE.replace('{fast_name}', str(fast.name), 1),
-            data={'screen': f'fast/{fast.id}'},
-            user_ids=eligible_ids,
-            **telemetry_task_kwargs('nudge_inactive'),
-        )
-        cache.set_many({cache_keys[uid]: True for uid in eligible_ids}, timeout=_REENGAGEMENT_TTL)
-        total_sent += len(eligible_ids)
-
-    logger.info(f'Push Notification: Inactive fast member nudge sent to {total_sent} users')
+    now = timezone.now()
+    for day, users in audience('encouragement', now, window='nudge_inactive').items():
+        for fast in Fast.objects.filter(days__date=day).distinct():
+            inactive = _inactive_users(now).filter(pk__in=users, profile__fasts=fast)
+            queue_encouragement(
+                'nudge_inactive', inactive.values_list('pk', flat=True), now,
+                INACTIVE_FAST_MEMBER_MESSAGE.replace('{fast_name}', str(fast.name), 1), f'fast/{fast.id}',
+            )
 
 
 @shared_task
 def send_activity_feed_nudge_task():
-    """
-    Nudge users with 5+ unread activity feed items who haven't opened the app in 5+ days.
-
-    Uses the same Redis key as send_inactive_fast_member_nudge_task so a user only
-    receives one re-engagement push per 7-day window.
-
-    Runs at 11 AM — after the inactive fast member nudge at 10 AM.
-    """
-    from events.models import Event, EventType
-
-    cutoff = timezone.now() - timedelta(days=_INACTIVITY_DAYS)
-    unread_threshold = 5
-
-    recently_active_ids = set(
-        Event.objects.filter(
-            event_type__code__in=[EventType.APP_OPEN, EventType.SESSION_START],
-            timestamp__gte=cutoff,
-            user__isnull=False,
-        ).values_list('user_id', flat=True).distinct()
-    )
-
-    users_with_enough_unread = (
-        User.objects.filter(is_active=True)
-        .annotate(
-            unread_count=Count(
-                'activity_feed_items',
-                filter=Q(activity_feed_items__is_read=False),
+    now = timezone.now()
+    groups = audience('encouragement', now, window='nudge_activity_feed')
+    users = _inactive_users(now).filter(pk__in=[uid for group in groups.values() for uid in group]).annotate(
+        unread_count=Count('activity_feed_items', filter=Q(activity_feed_items__is_read=False)),
+    ).filter(unread_count__gte=5)
+    counts = dict(users.values_list('pk', 'unread_count'))
+    claims = claim_encouragement('nudge_activity_feed', counts, now)
+    with release_on_failure(claims.values()):
+        for count, group in claimed_groups(claims, counts):
+            send_push_notification_task.delay(
+                message=ACTIVITY_FEED_NUDGE_MESSAGE.format(count=count), data={'screen': 'activity'},
+                user_ids=list(group), claim_ids=_claim_ids(group),
+                notification_type='encouragement', **telemetry_task_kwargs('nudge_activity_feed'),
             )
-        )
-        .filter(unread_count__gte=unread_threshold)
-        .exclude(id__in=recently_active_ids)
-    )
-
-    total_sent = 0
-    for user in users_with_enough_unread:
-        cache_key = _REENGAGEMENT_CACHE_KEY.format(user_id=user.id)
-        if cache.get(cache_key):
-            continue
-
-        send_push_notification_to_users_task.delay(
-            message=ACTIVITY_FEED_NUDGE_MESSAGE.format(count=user.unread_count),
-            data={'screen': 'activity'},
-            user_ids=[user.id],
-            **telemetry_task_kwargs('nudge_activity_feed'),
-        )
-        cache.set(cache_key, True, timeout=_REENGAGEMENT_TTL)
-        total_sent += 1
-
-    logger.info(f'Push Notification: Activity feed nudge sent to {total_sent} users')
 
 
 @shared_task
 def send_prayer_acceptance_nudge_task():
-    """
-    Remind users who accepted a prayer request but haven't logged a prayer for it
-    in the last 2 days.
-
-    - 1 overdue request  → message names it, deep links to prayer-request/{id}
-    - 2+ overdue requests → grouped message, deep links to prayer-requests screen
-
-    Deduplication: one nudge per user per day via a 24-hour Redis cache key.
-    Auto-acceptances (requester's own request) are excluded.
-    """
     from prayers.models import PrayerRequest, PrayerRequestAcceptance, PrayerRequestPrayerLog
     from django.db.models import Exists, OuterRef
 
-    _PRAYER_NUDGE_CACHE_KEY = 'bahk:prayer_nudge:{user_id}'
-    _PRAYER_NUDGE_TTL = 24 * 60 * 60  # 24 hours
-    _PRAYER_NUDGE_WINDOW_DAYS = 2
-
-    two_days_ago = timezone.now().date() - timedelta(days=_PRAYER_NUDGE_WINDOW_DAYS)
-
-    active_requests = PrayerRequest.objects.get_active_approved()
-
-    # Subquery: did this user log a prayer for this request within the nudge window?
-    recent_prayer = PrayerRequestPrayerLog.objects.filter(
-        prayer_request=OuterRef('prayer_request'),
-        user=OuterRef('user'),
-        prayed_on_date__gte=two_days_ago,
+    now = timezone.now()
+    window = timedelta(days=2)
+    # Prayer logs are stored as UTC dates. Acceptance timestamps are instants.
+    recent = PrayerRequestPrayerLog.objects.filter(
+        prayer_request=OuterRef('prayer_request'), user=OuterRef('user'), prayed_on_date__gte=now.date() - window,
     )
+    for day, users in audience('prayer_nudge', now).items():
+        overdue = PrayerRequestAcceptance.objects.filter(
+            prayer_request__in=PrayerRequest.objects.get_active_approved(), counts_for_milestones=True,
+            user_id__in=users,
+        ).filter(~Exists(recent))
+        by_user = defaultdict(list)
+        for uid, rid, accepted in overdue.values_list('user_id', 'prayer_request_id', 'accepted_at'):
+            if accepted.astimezone(users[uid]).date() <= day - window:
+                by_user[uid].append(rid)
+        claims = claim_day('prayer_nudge', day, by_user, now)
+        keys = {
+            uid: (len(ids), f'prayer-request/{ids[0]}' if len(ids) == 1 else 'prayer-requests')
+            for uid, ids in by_user.items()
+        }
+        with release_on_failure(claims.values()):
+            for (count, screen), group in claimed_groups(claims, keys):
+                message = PRAYER_NUDGE_SINGLE_MESSAGE if count == 1 else PRAYER_NUDGE_MULTIPLE_MESSAGE.format(count=count)
+                send_push_notification_task.delay(
+                    message=message, data={'screen': screen}, user_ids=list(group), claim_ids=_claim_ids(group),
+                    notification_type='prayer_nudge', **telemetry_task_kwargs('nudge_prayer_acceptance'),
+                )
 
-    # Acceptances for active requests where the user hasn't prayed recently.
-    # Exclude auto-acceptances (counts_for_milestones=False means requester's own).
-    # Only consider acceptances that are at least 2 days old to respect the grace period.
-    overdue = (
-        PrayerRequestAcceptance.objects.filter(
-            prayer_request__in=active_requests,
-            counts_for_milestones=True,
-            user__is_active=True,
-            accepted_at__date__lte=two_days_ago,
-        )
-        .annotate(recently_prayed=Exists(recent_prayer))
-        .filter(recently_prayed=False)
-        .select_related('user', 'prayer_request')
-    )
 
-    # Group overdue acceptances by user
-    by_user = {}
-    for acceptance in overdue:
-        by_user.setdefault(acceptance.user_id, []).append(acceptance.prayer_request)
+def flush_prayer_updates(occasion=None):
+    for key, ids in ready_updates(occasion).items():
+        try:
+            send_prayer_update_task.delay(occasion=key, user_ids=ids)
+        except Exception:
+            logger.exception('Failed to queue prayer update')
 
-    total_sent = 0
-    for user_id, requests in by_user.items():
-        cache_key = _PRAYER_NUDGE_CACHE_KEY.format(user_id=user_id)
-        if cache.get(cache_key):
+
+@shared_task
+def send_prayer_update_task(occasion, user_ids):
+    from .constants import PRAYER_REQUEST_THANKS_MESSAGE, PRAYER_REQUEST_COMPLETED_MESSAGE
+
+    from prayers.models import PrayerRequest
+    from .delivery import cancel_prayer_updates
+
+    kind, request_id, _ = occasion.split(':')
+    if not PrayerRequest.objects.filter(pk=request_id).exclude(status='deleted').exists():
+        cancel_prayer_updates(request_id)
+        return
+    data = {'screen': f'prayer-request/{request_id}'}
+    for start in range(0, len(user_ids), 100):
+        pending = PushDelivery.objects.filter(occasion=occasion, user_id__in=user_ids[start:start + 100], pending=True)
+        ids = list(pending.filter(
+            user__is_active=True, user__profile__receive_prayer_updates_push_notifications=True,
+            user__device_tokens__is_active=True,
+        ).values_list('user_id', flat=True).distinct())
+        # No active device or consent. Do not retry these on every maintenance pass.
+        pending.exclude(user_id__in=ids).update(pending=False)
+        if not ids:
             continue
-
-        count = len(requests)
-        if count == 1:
-            pr = requests[0]
-            message = PRAYER_NUDGE_SINGLE_MESSAGE.replace('{title}', str(pr.title), 1)
-            data = {'screen': f'prayer-request/{pr.id}'}
+        claims = dict(pending.filter(user_id__in=ids).values_list('user_id', 'pk'))
+        if kind == 'prayer_thanks':
+            data['prayer_request_id'] = int(request_id)
+            send_push_notification(
+                message=PRAYER_REQUEST_THANKS_MESSAGE, data=data, users=ids, claims=claims,
+                notification_type='prayer_updates', **telemetry_task_kwargs('prayer_thanks'),
+            )
         else:
-            message = PRAYER_NUDGE_MULTIPLE_MESSAGE.format(count=count)
-            data = {'screen': 'prayer-requests'}
+            send_push_notification(
+                message=PRAYER_REQUEST_COMPLETED_MESSAGE, data=data, users=ids, claims=claims,
+                notification_type='prayer_updates', **telemetry_task_kwargs('prayer_request_completed'),
+            )
 
-        send_push_notification_to_users_task.delay(
-            message=message,
-            data=data,
-            user_ids=[user_id],
-            **telemetry_task_kwargs('nudge_prayer_acceptance'),
-        )
-        cache.set(cache_key, True, timeout=_PRAYER_NUDGE_TTL)
-        total_sent += 1
 
-    logger.info(f'Push Notification: Prayer acceptance nudge sent to {total_sent} users')
+@shared_task
+def maintain_push_deliveries_task():
+    PushDelivery.objects.filter(created_at__lt=timezone.now() - timedelta(days=31)).delete()
+    flush_prayer_updates()
 
 
 @shared_task(soft_time_limit=210, time_limit=240)

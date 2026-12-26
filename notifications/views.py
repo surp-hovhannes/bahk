@@ -73,6 +73,8 @@ class DeviceTokenCreateView(generics.CreateAPIView):
 
     def create(self, request, *args, **kwargs):
         token_value = request.data.get('token')
+        if isinstance(token_value, str):
+            token_value = token_value.strip()
         logger.info(
             'Received device token registration request',
             extra={
@@ -146,6 +148,23 @@ class DeviceTokenCreateView(generics.CreateAPIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+
+class DeviceTokenUnregisterView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        token = request.data.get('token') if isinstance(request.data, dict) else None
+        if not isinstance(token, str):
+            return Response({'error': 'A token string is required'}, status=status.HTTP_400_BAD_REQUEST)
+
+        token = serializers.CharField().run_validation(token)
+
+        # Keep ownership in the UPDATE predicate so a delayed logout cannot detach a new owner.
+        DeviceToken.objects.filter(user=request.user, token=token, is_active=True).update(is_active=False)
+        logger.info('Device unregister requested: %s', _device_token_log_id(token))
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class TestPushNotificationView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
@@ -153,6 +172,7 @@ class TestPushNotificationView(APIView):
         send_push_notification_task.delay(
             message="Test notification",
             user_ids=[request.user.id],
+            notification_type='manual',
             **telemetry_task_kwargs('test'),
         )
         return Response({"message": "Test notification sent"}, status=status.HTTP_200_OK)

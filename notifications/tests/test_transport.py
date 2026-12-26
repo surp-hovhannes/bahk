@@ -1,5 +1,5 @@
 """Mocked Expo transport regressions; never contact the provider."""
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 from django.test import override_settings
@@ -8,6 +8,7 @@ from django.test.utils import CaptureQueriesContext
 from exponent_server_sdk import PushClient, PushServerError
 from requests import Response
 from requests.exceptions import ConnectionError, HTTPError, ReadTimeout
+from rest_framework.test import APIClient
 
 from notifications.models import DeviceToken
 from events.models import Event, EventType
@@ -19,6 +20,7 @@ from notifications.utils import send_push_notification
 @override_settings(CACHES={'default': {'BACKEND': 'django.core.cache.backends.dummy.DummyCache'}})
 class TransportTests(BaseTestCase):
     def setUp(self):
+        self.clock = self.enterContext(patch('django.utils.timezone.now', return_value=datetime(2026, 1, 15, 18, tzinfo=timezone.utc)))
         self.user = self.create_user()
         self.device = DeviceToken.objects.create(
             user=self.user, token='ExponentPushToken[transport-private]', device_type='ios',
@@ -32,7 +34,7 @@ class TransportTests(BaseTestCase):
         return PushTicket(push_message=None, status='ok', message=None, details=None, id=ticket_id)
 
     def send(self):
-        return send_push_notification('private-message', users=[self.user], kind='prayer_thanks')
+        return send_push_notification('private-message', users=[self.user], notification_type='manual', kind='prayer_thanks')
 
     def rows(self):
         return Event.objects.filter(event_type__code=EventType.NOTIFICATION_SEND)
@@ -232,20 +234,89 @@ class TransportTests(BaseTestCase):
             for i in range(count)
         ])
 
+    def assert_mid_batch_skip(self, change, notification_type='manual'):
+        extra, = self.add_devices(1)
+        tokens = {self.device.token, extra.token}
+
+        def publish(message):
+            if self.publish.call_count == 1:
+                second, = tokens - {message.to}
+                change(second)
+            return self.ticket()
+
+        self.publish.side_effect = publish
+        with patch('notifications.receipts.remember_tickets') as remember:
+            result = send_push_notification('test', users=[self.user], notification_type=notification_type)
+        self.assertEqual((result['sent'], result['skipped'], result['failed']), (1, 1, 0))
+        self.publish.assert_called_once()
+        self.assertEqual(self.rows().get().data['outcome'], 'provider_accepted')
+        self.assertEqual(len(remember.call_args.args[0]), 1)
+
+    def test_mid_batch_unregister(self):
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+
+        def unregister(token):
+            response = client.post('/api/notifications/unregister-device-token/', {'token': token}, format='json')
+            self.assertEqual(response.status_code, 204)
+
+        self.assert_mid_batch_skip(unregister)
+
+    def test_mid_batch_account_switch(self):
+        client = APIClient()
+        client.force_authenticate(user=self.create_user(username='new-owner'))
+
+        def transfer(token):
+            response = client.post('/api/notifications/register-device-token/',
+                                   {'token': token, 'device_type': 'ios'}, format='json')
+            self.assertEqual(response.status_code, 200)
+
+        self.assert_mid_batch_skip(transfer)
+
+    def test_mid_batch_preference_revocation(self):
+        from hub.models import Profile
+        profile = Profile.objects.create(user=self.user, receive_daily_fast_push_notifications=True)
+
+        def revoke(_token):
+            profile.receive_daily_fast_push_notifications = False
+            profile.save()
+
+        self.assert_mid_batch_skip(revoke, notification_type='daily_fast')
+
     @override_settings(NOTIFICATION_TELEMETRY_ENABLED=False)
-    def test_no_backoff_has_no_eligibility_queries(self):
+    def test_no_backoff_checks_eligibility_once_per_device(self):
         self.add_devices(19)
         self.publish.side_effect = lambda message: self.ticket()
-        with patch('notifications.utils._still_eligible') as eligible, \
-                patch('notifications.receipts.remember_tickets'), CaptureQueriesContext(connection) as queries:
+        with patch('notifications.receipts.remember_tickets'), CaptureQueriesContext(connection) as queries:
             result = self.send()
-        eligible.assert_not_called()
         selects = [q['sql'] for q in queries if q['sql'].lstrip().startswith('SELECT')]
-        self.assertEqual(len(selects), 1)
+        self.assertEqual(len(selects), 21)  # One audience query plus one check per device.
         self.assertEqual(result['sent'], 20)
         self.assertEqual(sum(q['sql'].lstrip().startswith('UPDATE') for q in queries), 20)
 
-    def test_delayed_checks_do_not_repeat_audience_in_sql(self):
+    def test_quiet_hours_begin_between_devices_and_during_backoff(self):
+        from hub.models import Profile
+
+        Profile.objects.create(user=self.user, timezone='Asia/Tokyo', receive_daily_fast_push_notifications=True)
+        self.add_devices(1)
+        night = datetime(2026, 1, 15, 12, tzinfo=timezone.utc)
+
+        def first_phone(message):
+            self.clock.return_value = night
+            return self.ticket()
+
+        self.clock.return_value = night - timedelta(seconds=1)
+        self.publish.side_effect = first_phone
+        result = send_push_notification('test', users=[self.user], notification_type='daily_fast')
+        self.assertEqual((result['sent'], result['skipped']), (1, 1))
+        self.clock.return_value = night - timedelta(seconds=1)
+        self.publish.side_effect = [self.rejection(503)]
+        with patch('notifications.utils.time.sleep', side_effect=lambda _: setattr(self.clock, 'return_value', night)):
+            result = send_push_notification('test', users=[self.user], notification_type='daily_fast')
+        self.assertEqual((result['sent'], result['skipped']), (0, 2))
+        self.assertEqual(self.publish.call_count, 2)
+
+    def test_initial_and_retry_checks_do_not_repeat_audience_in_sql(self):
         from hub.models import Profile
         from notifications.utils import _still_eligible
         Profile.objects.create(user=self.user, receive_daily_fast_push_notifications=True)
@@ -258,9 +329,9 @@ class TransportTests(BaseTestCase):
                 'test', users=[self.user.pk] + list(range(100000, 100200)), notification_type='daily_fast',
             )
         self.assertEqual(result['sent'], 5)
-        self.assertEqual(eligible.call_count, 5)
-        checks = [q['sql'] for q in queries if 'SELECT 1 AS' in q['sql']]
-        self.assertEqual(len(checks), 5)
+        self.assertEqual(eligible.call_count, 6)
+        checks = [q['sql'] for q in queries if '"hub_profile"."timezone"' in q['sql']]
+        self.assertEqual(len(checks), 6)
         self.assertTrue(all(' IN (' not in sql and '100199' not in sql for sql in checks))
 
     def test_circuit_bounds_sustained_outage_and_preserves_accepted_ticket(self):
@@ -316,7 +387,7 @@ class TransportTests(BaseTestCase):
         def check(device, notification_type):
             nonlocal calls
             calls += 1
-            if calls == 2:
+            if calls == 3:  # First check for the second device, after the first device's retry.
                 # A real SQL failure inside the helper's savepoint must leave
                 # the caller's outer transaction usable.
                 with connection.execute_wrapper(fail_select):
@@ -384,7 +455,7 @@ class TransportTests(BaseTestCase):
         self.add_devices(3)
         self.publish.side_effect = [self.rejection(503)] * 3 + [ReadTimeout('private-response'), self.ticket()]
         with patch('notifications.utils.time.sleep') as sleep, \
-                patch('notifications.utils._still_eligible', side_effect=[True, True, False, True, True]), \
+                patch('notifications.utils._still_eligible', side_effect=[True, True, True, False, True, True]), \
                 patch('notifications.receipts.remember_tickets') as remember:
             result = self.send()
         self.assertEqual((result['sent'], result['failed'], result['skipped']), (1, 2, 1))
@@ -480,3 +551,13 @@ class TransportTests(BaseTestCase):
                              'Notifications queued for background sending to 101 devices (1 users). '
                              'Delivery is not confirmed. Do not send again before checking with support; '
                              'some devices may receive duplicates.')
+
+    def test_mid_batch_feast_preference_revocation(self):
+        from hub.models import Profile
+        profile = Profile.objects.create(user=self.user, receive_ongoing_fast_push_notifications=True)
+
+        def revoke(_token):
+            profile.receive_ongoing_fast_push_notifications = False
+            profile.save()
+
+        self.assert_mid_batch_skip(revoke, notification_type='culmination_feast')

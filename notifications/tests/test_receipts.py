@@ -15,7 +15,7 @@ from django.core.cache import CacheHandler, cache
 from django.test import override_settings
 from django.utils import timezone
 from django_redis.pool import ConnectionFactory
-from exponent_server_sdk import PushClient, PushTicket
+from exponent_server_sdk import PushClient, PushServerError, PushTicket
 from rest_framework.test import APIClient
 
 from events.models import Event, EventType
@@ -162,6 +162,44 @@ class ReceiptTests(BaseTestCase):
         self.device.refresh_from_db()
         self.assertFalse(self.device.is_active)
 
+    @patch('notifications.utils.PushClient')
+    def test_registration_during_publish_outranks_late_receipt(self, client):
+        def publish(message):
+            clock.return_value = 99999
+            note_registration(self.device.pk)
+            clock.return_value = 100000
+            return {'status': 'ok', 'id': 'ticket'}
+
+        client.return_value.publish.side_effect = publish
+        with patch('notifications.receipts._now', return_value=99998) as clock:
+            send_push_notification('body', notification_type='manual', device_token_ids=[self.device.pk])
+        [(mapping, _)] = self.enqueued()
+        _apply_receipt(mapping, 'ticket', {'status': 'error', 'details': {'error': 'DeviceNotRegistered'}})
+        self.device.refresh_from_db()
+        self.assertTrue(self.device.is_active)
+
+    @patch('notifications.utils.PushClient')
+    def test_registration_during_backoff_predates_accepted_retry(self, client):
+        errors = [{'message': 'temporarily unavailable'}]
+        rejection = PushServerError('retry', SimpleNamespace(status_code=503),
+                                    response_data={'errors': errors}, errors=errors)
+        client.return_value.publish.side_effect = [rejection, {'status': 'ok', 'id': 'ticket'}]
+
+        def register_during_backoff(delay):
+            clock.return_value = 99999
+            note_registration(self.device.pk)
+            clock.return_value = 100000
+
+        with patch('notifications.receipts._now', return_value=99998) as clock, patch(
+            'notifications.utils.time.sleep', side_effect=register_during_backoff,
+        ):
+            send_push_notification('body', notification_type='manual', device_token_ids=[self.device.pk])
+        [(mapping, _)] = self.enqueued()
+        self.assertEqual(mapping['sent_at'], 100000)
+        _apply_receipt(mapping, 'ticket', {'status': 'error', 'details': {'error': 'DeviceNotRegistered'}})
+        self.device.refresh_from_db()
+        self.assertFalse(self.device.is_active)
+
     def test_reregistering_existing_token_marks_registration(self):
         api = APIClient()
         api.force_authenticate(self.user)
@@ -270,13 +308,13 @@ class ReceiptTests(BaseTestCase):
         self.client.check_receipts_multiple.assert_not_called()
         with patch('notifications.utils.PushClient') as client:
             client.return_value.publish.return_value = {'status': 'ok', 'id': 'ticket'}
-            send_push_notification('body', device_token_ids=[self.device.pk])
+            send_push_notification('body', notification_type='manual', device_token_ids=[self.device.pk])
         self.redis.register_script.assert_not_called()
 
     def test_send_maps_success_with_flag_off_without_content(self):
         with override_settings(NOTIFICATION_TELEMETRY_ENABLED=False), patch('notifications.utils.PushClient') as client:
             client.return_value.publish.return_value = {'status': 'ok', 'id': 'ticket'}
-            send_push_notification('private body', {'private': 'content'}, device_token_ids=[self.device.pk])
+            send_push_notification('private body', {'private': 'content'}, notification_type='manual', device_token_ids=[self.device.pk])
         [(mapping, call)] = self.enqueued()
         self.assertEqual(mapping['device_pk'], self.device.pk)
         self.assertIsNone(mapping['notif_id'])
@@ -366,7 +404,7 @@ class ReceiptTests(BaseTestCase):
     def test_enabled_send_preserves_correlation_in_one_round_trip(self):
         with patch('notifications.utils.PushClient') as client:
             client.return_value.publish.return_value = {'status': 'ok', 'id': 'ticket'}
-            send_push_notification('private body', device_token_ids=[self.device.pk, self.other.pk], kind='test')
+            send_push_notification('private body', notification_type='manual', device_token_ids=[self.device.pk, self.other.pk], kind='test')
         entries = self.enqueued()
         self.assertEqual(len(entries), 2)
         self.pipe.execute.assert_called_once()
