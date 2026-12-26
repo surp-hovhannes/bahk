@@ -10,7 +10,7 @@ from unittest.mock import patch
 from django.contrib.auth.models import User
 from django.core import mail
 from django.core.management.color import no_style
-from django.db import IntegrityError, connection, connections
+from django.db import IntegrityError, connection, connections, transaction
 from django.test import TransactionTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -29,7 +29,7 @@ from hub.models import (
     PatristicQuote,
     Reading,
 )
-from hub.services.fast_scheduling import TEXT_FIELDS, plan_days
+from hub.services.fast_scheduling import TEXT_FIELDS, invalidate_after_commit, plan_days
 from learning_resources.models import Bookmark
 from learning_resources.serializers import BookmarkCreateSerializer
 from notifications.models import PostFastEmailDelivery, PostFastEncouragementEmail, PromoEmail, PushDelivery
@@ -405,6 +405,23 @@ class SchedulingTests(APITestCase):
                 self.assertTrue(Fast.objects.filter(pk=pk).exists())
         self.free.refresh_from_db()
         self.assertEqual(self.free.fast_id, result["fast_id"])
+
+
+class CacheCommitTests(TransactionTestCase):
+    def test_cache_errors_are_logged_and_remaining_callbacks_run(self):
+        with (
+            patch("hub.services.fast_scheduling.cache.delete", side_effect=ConnectionError("calendar offline")),
+            patch(
+                "hub.views.fast.FastListView.invalidate_cache", side_effect=ConnectionError("list offline")
+            ) as invalidate,
+            self.assertLogs("django.db.backends.base", level="ERROR") as logs,
+        ):
+            with transaction.atomic():
+                invalidate_after_commit(42)
+                invalidate.assert_not_called()
+            invalidate.assert_called_once_with(42)
+        self.assertIn("calendar offline", logs.output[0])
+        self.assertIn("list offline", logs.output[1])
 
 
 @skipUnless(connection.vendor == "postgresql", "Requires PostgreSQL row locks")

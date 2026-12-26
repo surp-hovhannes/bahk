@@ -2,7 +2,6 @@
 
 from collections import defaultdict
 from copy import deepcopy
-from functools import partial
 
 from django.core.cache import cache
 from django.db import transaction
@@ -33,8 +32,14 @@ class Conflict(Exception):
 def invalidate_after_commit(church_id):
     from hub.views.fast import FAST_CALENDAR_GENERATION, FastListView
 
-    transaction.on_commit(partial(cache.delete, FAST_CALENDAR_GENERATION), robust=True)
-    transaction.on_commit(partial(FastListView().invalidate_cache, church_id), robust=True)
+    def invalidate_calendar():
+        cache.delete(FAST_CALENDAR_GENERATION)
+
+    def invalidate_list():
+        FastListView().invalidate_cache(church_id)
+
+    transaction.on_commit(invalidate_calendar, robust=True)
+    transaction.on_commit(invalidate_list, robust=True)
 
 
 def day_counts(model, ids):
