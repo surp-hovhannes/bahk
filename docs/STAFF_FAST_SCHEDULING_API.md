@@ -71,6 +71,7 @@ participant_maps. Maps are included because deletion would cascade to them.
 Releasing days before deletion would erase the end date in former participants' history.
 Cross-church day links return 409 `integrity_conflict` to prevent unintended release.
 
-Undo locks the fast and its days. PostgreSQL execution briefly serializes writes
-to the bookmark table during the dependency check and deletion because generic
-bookmarks lack a foreign key to the fast. Reads remain available.
+Undo locks the fast and its days. Because generic bookmarks lack a foreign key,
+the bookmark API locks and rechecks the same fast in the transaction that inserts
+the bookmark. If undo wins, bookmark creation returns 400. If creation wins,
+the bookmark blocks undo.

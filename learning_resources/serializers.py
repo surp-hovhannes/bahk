@@ -1,11 +1,12 @@
 from rest_framework import serializers
 from django.contrib.contenttypes.models import ContentType
+from django.db import transaction
 from hub.mixins import ThumbnailCacheMixin
 from .models import Article, Recipe, Video, Bookmark
 from django.utils.translation import activate
 from django.conf import settings
 from .cache import BookmarkCacheManager
-from hub.models import DevotionalSet
+from hub.models import DevotionalSet, Fast
 
 
 class BookmarkOptimizedSerializerMixin:
@@ -343,7 +344,14 @@ class BookmarkCreateSerializer(serializers.ModelSerializer):
         
         return attrs
     
+    @transaction.atomic
     def create(self, validated_data):
         """Create a new bookmark for the authenticated user."""
         user = self.context['request'].user
+        # Generic relations have no FK. Serialize with unschedule and recheck
+        # existence because the fast may have disappeared since validate().
+        if validated_data["content_type"].model_class() is Fast:
+            object_id = validated_data["object_id"]
+            if not Fast.objects.select_for_update().filter(pk=object_id).exists():
+                raise serializers.ValidationError({"object_id": ["Fast no longer exists."]})
         return Bookmark.objects.create(user=user, **validated_data)

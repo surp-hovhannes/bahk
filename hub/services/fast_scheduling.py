@@ -4,7 +4,7 @@ from collections import defaultdict
 from copy import deepcopy
 from functools import partial
 
-from django.db import connection, transaction
+from django.db import transaction
 from django.db.models import Count, Q
 
 from learning_resources.models import Bookmark
@@ -164,12 +164,6 @@ def unschedule(fast_id, *, dry_run):
     dates = [day.date for day in days]
     if any(day.church_id != fast.church_id for day in days):
         raise Conflict("integrity_conflict", "This fast has days belonging to another church.")
-    # Generic bookmarks have no FK lock on Fast. Exclude inserts between the
-    # count and the post-delete bookmark cleanup signal on PostgreSQL.
-    if not dry_run and connection.vendor == "postgresql":
-        with connection.cursor() as cursor:
-            table = connection.ops.quote_name(Bookmark._meta.db_table)
-            cursor.execute(f"LOCK TABLE {table} IN SHARE ROW EXCLUSIVE MODE")
     blockers = blocker_counts(fast)
     if blockers:
         raise Conflict("fast_has_dependents", "This fast still has dependent records.", blockers=blockers)

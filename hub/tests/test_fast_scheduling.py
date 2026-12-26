@@ -2,6 +2,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
+from types import SimpleNamespace
 from unittest import skipUnless
 from unittest.mock import patch
 
@@ -12,6 +13,7 @@ from django.db import IntegrityError, connection, connections
 from django.test import TransactionTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient, APITestCase
 
 from events.models import Event, EventType, UserActivityFeed
@@ -28,6 +30,7 @@ from hub.models import (
 )
 from hub.services.fast_scheduling import TEXT_FIELDS
 from learning_resources.models import Bookmark
+from learning_resources.serializers import BookmarkCreateSerializer
 from notifications.models import PostFastEmailDelivery, PostFastEncouragementEmail, PromoEmail, PushDelivery
 from prayers.models import Prayer
 from tests.fixtures.test_data import TestDataFactory
@@ -302,6 +305,17 @@ class SchedulingTests(APITestCase):
         self.assertEqual(Fast.objects.count(), 1)
         self.assertEqual(Day.objects.get().fast_id, None)
         self.assertFalse(Event.objects.filter(data__year=2027).exists())
+
+    def test_bookmark_rechecks_fast_after_validation(self):
+        serializer = BookmarkCreateSerializer(
+            data={"content_type": "fast", "object_id": self.source.pk},
+            context={"request": SimpleNamespace(user=self.staff)},
+        )
+        serializer.is_valid(raise_exception=True)
+        self.post({}, undo(self.source.pk), 200)
+        with self.assertRaises(ValidationError):
+            serializer.save()
+        self.assertFalse(Bookmark.objects.exists())
 
     def test_former_participant_history_is_protected(self):
         profile = TestDataFactory.create_profile(user=self.staff, church=self.church)
