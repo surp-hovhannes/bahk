@@ -62,9 +62,9 @@ Send `{"dry_run":true}` to preview or `{}` to execute. Success returns 200 with
 `dry_run`, `fast_id`, `name`, `year`, `church_id` and sorted `released_dates`.
 An unknown fast returns 404. Execution clears day assignments and deletes the fast
 atomically, keeping days, readings and the shared image file. Both operations
-invalidate the church fast list and clear its Redis date and feast-date ID
-caches after commit. This keeps new page variants from extending the lifetime
-of stale IDs. As with admin edits, cached fast
+invalidate the church fast list and switch its date and feast-date ID lookups
+to a fresh cache namespace after commit. In-flight readers can only write stale
+IDs to the previous namespace. As with admin edits, cached fast
 lists and by-date, by-feast-date and detail responses can lag behind changes
 for up to the cache TTL (15 minutes).
 

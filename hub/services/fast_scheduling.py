@@ -30,17 +30,13 @@ class Conflict(Exception):
 
 
 def invalidate_after_commit(church_id):
-    from hub.views.fast import FastListView, get_cache_key
+    from hub.views.fast import FastListView, date_id_namespace_key
 
     def invalidate_list():
         FastListView().invalidate_cache(church_id)
 
     def invalidate_date_ids():
-        # New page variants must not start another TTL from stale IDs. Include
-        # every timezone and the implicit current date (date_str=None).
-        if hasattr(cache, "delete_pattern"):
-            for prefix in ("fast_by_date", "fast_by_feast_date"):
-                cache.delete_pattern(get_cache_key(prefix, church_id, "*"))
+        cache.delete(date_id_namespace_key(church_id))
 
     transaction.on_commit(invalidate_list, robust=True)
     transaction.on_commit(invalidate_date_ids, robust=True)

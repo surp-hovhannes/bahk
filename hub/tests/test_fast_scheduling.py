@@ -1,6 +1,5 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
-from fnmatch import fnmatchcase
 from pathlib import Path
 from threading import Barrier
 from time import monotonic, sleep
@@ -32,7 +31,7 @@ from hub.models import (
     Reading,
 )
 from hub.services.fast_scheduling import TEXT_FIELDS, invalidate_after_commit, plan_days, unschedule
-from hub.views.fast import JoinFastView
+from hub.views.fast import JoinFastView, date_id_cache_key
 from learning_resources.models import Bookmark
 from learning_resources.serializers import BookmarkCreateSerializer
 from notifications.models import PostFastEmailDelivery, PostFastEncouragementEmail, PromoEmail, PushDelivery
@@ -308,35 +307,38 @@ class SchedulingTests(APITestCase):
     )
     def test_page_variants_do_not_recache_stale_date_ids(self):
         reader = APIClient()
-        urls = {
-            f"/api/fasts/{endpoint}/?church_id={self.church.pk}&date={date}": f"bahk:{prefix}:{self.church.pk}_{date}_UTC"
-            for endpoint, prefix, date in [
-                ("by-date", "fast_by_date", self.body["dates"][0]),
-                ("by-feast-date", "fast_by_feast_date", self.body["culmination_feast_date"]),
-            ]
-        }
         cache.clear()
         self.addCleanup(cache.clear)
-        for url, key in urls.items():
+        lookups = [
+            ("by-date", "fast_by_date", self.body["dates"][0]),
+            ("by-feast-date", "fast_by_feast_date", self.body["culmination_feast_date"]),
+        ]
+        other_key = date_id_cache_key("fast_by_date", self.church.pk + 1, self.body["dates"][0], "UTC")
+        pending = {}
+        for endpoint, prefix, date in lookups:
+            url = f"/api/fasts/{endpoint}/?church_id={self.church.pk}&date={date}"
             self.assertEqual(reader.get(url).json()["results"], [])
+            key = date_id_cache_key(prefix, self.church.pk, date, "UTC")
             self.assertEqual(cache.get(key), [])
+            pending[url] = key
 
-        # Emulate django-redis pattern deletion for the two real LocMem entries.
-        def delete_pattern(pattern):
-            cache.delete_many([key for key in urls.values() if fnmatchcase(key, pattern)])
+        with self.captureOnCommitCallbacks(execute=True):
+            result = self.post(self.body)
+            for _, prefix, date in lookups:
+                self.assertIn(date_id_cache_key(prefix, self.church.pk, date, "UTC"), pending.values())
 
-        with patch.object(cache, "delete_pattern", delete_pattern, create=True):
-            with self.captureOnCommitCallbacks(execute=True):
-                result = self.post(self.body)
-                for key in urls.values():
-                    self.assertEqual(cache.get(key), [])
-            for url in urls:
-                rows = reader.get(url + "&variant=2").json()["results"]
-                self.assertEqual([row["id"] for row in rows], [result["fast_id"]])
-            with self.captureOnCommitCallbacks(execute=True):
-                self.post({}, undo(result["fast_id"]), 200)
-            for key in urls.values():
-                self.assertIsNone(cache.get(key))
+        # Readers that queried before commit finish writing empty IDs afterwards.
+        for url, key in pending.items():
+            cache.set(key, [], 900)
+            rows = reader.get(url + "&variant=2").json()["results"]
+            self.assertEqual([row["id"] for row in rows], [result["fast_id"]])
+        self.assertEqual(date_id_cache_key("fast_by_date", self.church.pk + 1, self.body["dates"][0], "UTC"), other_key)
+
+        active = [date_id_cache_key(prefix, self.church.pk, date, "UTC") for _, prefix, date in lookups]
+        with self.captureOnCommitCallbacks(execute=True):
+            self.post({}, undo(result["fast_id"]), 200)
+        for _, prefix, date in lookups:
+            self.assertNotIn(date_id_cache_key(prefix, self.church.pk, date, "UTC"), active)
 
     def test_late_integrity_failure_rolls_back(self):
         with patch.object(Day.objects, "bulk_create", side_effect=IntegrityError):
