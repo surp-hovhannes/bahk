@@ -4,6 +4,7 @@ from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import translation
 
 from hub.models import Church, Day, Fast
 from hub.serializers import FastSerializer
@@ -19,11 +20,16 @@ class FastInvitationTests(TestCase):
         cls.day = date(2027, 3, 1)
         Day.objects.create(fast=cls.fast, church=cls.church, date=cls.day)
 
+    def setUp(self):
+        self.enterContext(translation.override(translation.get_language()))
+
     def test_invitation_and_day_zero_on_all_endpoints(self):
         for english, armenian, lang, expected, day_zero in [
             ("EN", "HY", "en", "EN", True),
             ("EN", "HY", "hy", "HY", True),
             ("EN", None, "hy", "EN", False),
+            (None, "HY", "en", None, False),
+            (None, "HY", "hy", "HY", False),
             (None, None, "en", None, False),
             (None, None, "hy", None, False),
         ]:
@@ -82,6 +88,7 @@ class FastInvitationAdminTests(TestCase):
         cls.source = Fast.objects.create(name="Source", church=cls.church, invitation="EN", invitation_hy="HY")
 
     def setUp(self):
+        self.enterContext(translation.override(translation.get_language()))
         self.client.force_login(self.admin)
 
     def test_change_page_has_one_input_per_language(self):
@@ -102,11 +109,11 @@ class FastInvitationAdminTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["invitation"], expected)
 
-    def change_invitation(self, english):
+    def change_invitation(self, english, armenian=""):
         url = reverse("admin:hub_fast_change", args=[self.source.pk])
         form = self.client.get(url).context["adminform"].form
         data = {field.name: field.value() or "" for field in form}
-        data.update(image="", invitation_en=english, invitation_hy="")
+        data.update(image="", invitation_en=english, invitation_hy=armenian)
         response = self.client.post(url, data)
         self.assertRedirects(response, reverse("admin:hub_fast_changelist"), fetch_redirect_response=False)
 
@@ -119,6 +126,14 @@ class FastInvitationAdminTests(TestCase):
     def test_change_blank_armenian_falls_back_to_english(self):
         self.change_invitation("Edited")
         self.assert_api_invitation(self.source, "hy", "Edited")
+
+    def test_change_armenian_only_invitation(self):
+        self.change_invitation("", "Հրավեր")
+        self.source.refresh_from_db()
+        self.assertFalse(self.source.invitation)
+        self.assertEqual(self.source.invitation_hy, "Հրավեր")
+        self.assert_api_invitation(self.source, "en", None)
+        self.assert_api_invitation(self.source, "hy", "Հրավեր")
 
     def submit(self, url, invitation):
         response = self.client.post(
@@ -150,10 +165,14 @@ class FastInvitationAdminTests(TestCase):
         self.assertEqual(self.duplicate(None).invitation, "EN")
 
     def test_duplicate_preserves_english_edit(self):
-        self.assertEqual(self.duplicate("Edited").invitation, "Edited")
+        fast = self.duplicate("Edited")
+        self.assertEqual(fast.invitation, "Edited")
+        self.assert_api_invitation(fast, "hy", "HY")
 
     def test_duplicate_preserves_cleared_english(self):
-        self.assertFalse(self.duplicate("").invitation)
+        fast = self.duplicate("")
+        self.assertFalse(fast.invitation)
+        self.assert_api_invitation(fast, "hy", "HY")
 
     def test_cleared_duplicate_without_armenian_returns_null(self):
         self.source.invitation_hy = None
