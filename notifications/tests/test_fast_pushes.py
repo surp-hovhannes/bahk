@@ -67,6 +67,100 @@ class FastReminderTests(MorningTestCase):
         with patch('notifications.tasks.timezone.now', return_value=self.now - timedelta(days=days_before)):
             tasks.send_upcoming_fast_push_notification_task()
 
+    def lent(self, offsets=(1, 0)):
+        self.now = datetime(2027, 2, 7, 17, tzinfo=tz.utc)
+        self.enterContext(patch('django.utils.timezone.now', return_value=self.now))
+        fast = self.fast('Great Lent', offsets)
+        fast.has_day_zero = True
+        fast.save(update_fields=['has_day_zero'])
+        return fast
+
+    def test_fasting_pushes_begin_on_monday(self, delay):
+        fast = self.lent()
+        user = self.join(fast)
+        for daily, task in ((True, tasks.send_daily_fast_push_notification_task),
+                            (False, tasks.send_ongoing_fast_push_notification_task)):
+            delay.reset_mock()
+            task()
+            delay.assert_not_called()
+            with patch('django.utils.timezone.now', return_value=self.now + timedelta(days=1)):
+                task()
+            self.assert_groups(delay, {fast: [user]}, daily=daily)
+
+    def test_day_zero_devotional_still_sends(self, delay):
+        fast = self.lent()
+        self.join(fast)
+        fast.days.get(date=self.now.date()).devotionals.create(video=TestDataFactory.create_video('Mercy'))
+        tasks.send_daily_fast_push_notification_task()
+        tasks.send_ongoing_fast_push_notification_task()
+        delay.assert_called_once()
+        self.assertEqual(delay.call_args.args[0], 'Mercy. Tap to listen.')
+
+    def test_day_zero_does_not_displace_weekly_fast(self, delay):
+        fast = self.lent()
+        weekly = self.fast('Friday Fasts', church=fast.church)
+        user = self.join(fast, weekly, weekly=True)
+        self.join(fast, weekly)
+        tasks.send_daily_fast_push_notification_task()
+        self.assert_groups(delay, {weekly: [user]}, daily=True)
+        delay.reset_mock()
+        tasks.send_ongoing_fast_push_notification_task()
+        self.assert_groups(delay, {weekly: [user]})
+
+    def test_other_church_day_zero_devotional_does_not_displace_weekly_fast(self, delay):
+        fast = self.lent()
+        other_day = fast.days.create(date=self.now.date(), church=TestDataFactory.create_church())
+        other_day.devotionals.create(video=TestDataFactory.create_video('Mercy'))
+        weekly = self.fast('Friday Fasts', church=fast.church)
+        user = self.join(fast, weekly, weekly=True)
+        self.join(fast)
+
+        tasks.send_ongoing_fast_push_notification_task()
+        self.assert_groups(delay, {weekly: [user]})
+
+    def test_lent_upcoming_only_once_on_february_5(self, delay):
+        fast = self.lent()
+        user = self.join(fast)
+        self.upcoming(3)
+        delay.assert_not_called()
+        self.upcoming(2)
+        self.assert_groups(delay, {fast: [user]})
+        self.upcoming(2)
+        self.upcoming(1)
+        delay.assert_called_once()
+
+    def test_upcoming_uses_second_distinct_date_even_after_gap(self, delay):
+        self.join(self.lent((0, 0, 3)))
+        self.upcoming(3)
+        self.upcoming(2)
+        delay.assert_not_called()
+        self.upcoming(0)
+        delay.assert_called_once()
+
+    def test_other_church_day_does_not_move_first_fasting_day(self, delay):
+        fast = self.lent((0, 2))
+        fast.days.create(date=self.now.date() + timedelta(days=1), church=TestDataFactory.create_church())
+        user = self.join(fast)
+        self.upcoming(2)
+        delay.assert_not_called()
+        self.upcoming(1)
+        self.assert_groups(delay, {fast: [user]})
+
+    def test_other_church_day_after_start_does_not_trigger_fasting_pushes(self, delay):
+        fast = self.lent((-2, -1))
+        fast.days.create(date=self.now.date(), church=TestDataFactory.create_church())
+        self.join(fast)
+        tasks.send_daily_fast_push_notification_task()
+        tasks.send_ongoing_fast_push_notification_task()
+        delay.assert_not_called()
+
+    def test_only_day_zero_has_no_fasting_reminders(self, delay):
+        self.join(self.lent((0,)))
+        self.upcoming()
+        tasks.send_daily_fast_push_notification_task()
+        tasks.send_ongoing_fast_push_notification_task()
+        delay.assert_not_called()
+
     def test_only_three_days_before_first_day(self, delay):
         fast = self.fast('Lent', reversed(range(40)))
         self.join(fast)

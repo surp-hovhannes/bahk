@@ -322,17 +322,11 @@ def check_fast_beginning_events_task():
     """
     try:
         from hub.models import Fast
-        from django.db.models import Min
         from django.utils import timezone
 
         today = timezone.now().date()
 
-        # Find fasts that start today (first day of the fast)
-        fasts_beginning_today = Fast.objects.annotate(
-            start_date=Min('days__date')
-        ).filter(
-            start_date=today
-        ).distinct()
+        fasts_beginning_today = Fast.objects.with_first_fasting_day().filter(first_fasting_day=today)
 
         events_created = 0
         for fast in fasts_beginning_today:

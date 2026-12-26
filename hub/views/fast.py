@@ -11,7 +11,7 @@ from .mixins import ChurchContextMixin, TimezoneMixin, request_church
 from rest_framework.renderers import JSONRenderer
 from hub.renderers import ChurchListBrowsableAPIRenderer
 from django.utils import timezone
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import NotFound, ValidationError
 import datetime
 from rest_framework import views, response, status
 import logging
@@ -23,6 +23,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django.utils.encoding import force_str
 from django.shortcuts import get_object_or_404
+from django.db import transaction
 from django.db.models import Q, Count, Min, Max, Sum, Exists, OuterRef, Subquery
 from rest_framework.pagination import LimitOffsetPagination
 from ..utils import invalidate_fast_participants_cache, invalidate_fast_stats_cache, shuffled_fast_participants
@@ -482,11 +483,15 @@ class JoinFastView(generics.UpdateAPIView):
 
     def perform_update(self, serializer):
         """Perform the actual update and invalidate caches."""
-        fast = self._fast
         profile = self.get_object()
-        
-        # Add user to fast
-        profile.fasts.add(fast)
+
+        # Unschedule locks the same row before checking for participants.
+        with transaction.atomic():
+            try:
+                fast = Fast.objects.select_for_update().get(pk=self._fast.pk)
+            except Fast.DoesNotExist:
+                raise NotFound("Fast not found.") from None
+            profile.fasts.add(fast)
         serializer.save()
         
         # Handle intention
