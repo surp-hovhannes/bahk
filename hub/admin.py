@@ -463,7 +463,7 @@ class FastAdmin(admin.ModelAdmin):
     sortable_by = ("get_name", "church_link", "culmination_feast_date", "participant_count")
     autocomplete_fields = ("church",)
     readonly_fields = ("image_preview",)
-    exclude = ("name", "description", "culmination_feast")  # Avoid duplicate with translation fields
+    exclude = ("name", "description", "invitation", "culmination_feast")  # Avoid duplicate with translation fields
 
     def get_queryset(self, request):
         queryset = super().get_queryset(request)
@@ -626,6 +626,8 @@ class FastAdmin(admin.ModelAdmin):
                 duplicate_fast.name_hy = old_fast.name_hy
                 duplicate_fast.description_en = old_fast.description_en
                 duplicate_fast.description_hy = old_fast.description_hy
+                # The form already saved the submitted English invitation, including a blank.
+                duplicate_fast.invitation_hy = old_fast.invitation_hy
                 duplicate_fast.culmination_feast_en = old_fast.culmination_feast_en
                 duplicate_fast.culmination_feast_hy = old_fast.culmination_feast_hy
                 duplicate_fast.culmination_feast_salutation_en = old_fast.culmination_feast_salutation_en
@@ -660,6 +662,7 @@ class FastAdmin(admin.ModelAdmin):
                     "culmination_feast_message": old_fast.culmination_feast_message,
                     "culmination_feast_message_attribution": old_fast.culmination_feast_message_attribution,
                     "description": old_fast.description,
+                    "invitation": old_fast.invitation,
                     "url": old_fast.url,
                 }
             )

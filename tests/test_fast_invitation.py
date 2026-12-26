@@ -1,0 +1,126 @@
+from datetime import date
+
+from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.test import TestCase, override_settings
+from django.urls import reverse
+
+from hub.models import Church, Day, Fast
+from hub.serializers import FastSerializer
+from hub.views.fast import FastListView
+
+
+@override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.dummy.DummyCache"}})
+class FastInvitationTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.church = Church.objects.create(name="Invitation Church")
+        cls.fast = Fast.objects.create(name="Test Fast", church=cls.church)
+        cls.day = date(2027, 3, 1)
+        Day.objects.create(fast=cls.fast, church=cls.church, date=cls.day)
+
+    def test_invitation_and_day_zero_on_all_endpoints(self):
+        for english, armenian, lang, expected, day_zero in [
+            ("EN", "HY", "en", "EN", True),
+            ("EN", "HY", "hy", "HY", True),
+            ("EN", None, "hy", "EN", False),
+            (None, None, "en", None, False),
+            (None, None, "hy", None, False),
+        ]:
+            self.fast.invitation = english
+            self.fast.invitation_hy = armenian
+            self.fast.has_day_zero = day_zero
+            self.fast.save()
+            for endpoint, args, params in [
+                ("fast-list", [], {"start_date": self.day, "end_date": self.day}),
+                ("fast-detail", [self.fast.pk], {}),
+                ("fast-by-date", [], {"date": self.day}),
+            ]:
+                with self.subTest(endpoint=endpoint, lang=lang, expected=expected):
+                    response = self.client.get(
+                        reverse(endpoint, args=args), {**params, "church_id": self.church.pk, "lang": lang}
+                    )
+                    self.assertEqual(response.status_code, 200)
+                    data = response.json()
+                    if endpoint == "fast-list":
+                        data = data[0]
+                    elif endpoint == "fast-by-date":
+                        data = data["results"][0]
+                    self.assertEqual(data["id"], self.fast.pk)
+                    self.assertEqual(data["invitation"], expected)
+                    self.assertIs(data["has_day_zero"], day_zero)
+
+    def test_day_zero_is_read_only(self):
+        self.assertTrue(FastSerializer().fields["has_day_zero"].read_only)
+
+    @override_settings(
+        CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "fast-invitation"}}
+    )
+    def test_pre_migration_list_cache(self):
+        self.addCleanup(cache.clear)
+        day = self.day.isoformat()
+        params = {"church_id": self.church.pk, "start_date": day, "end_date": day, "tz": "UTC"}
+        url = reverse("fast-list")
+        self.assertEqual(self.client.get(url, params).status_code, 200)
+        key = FastListView().get_cache_key(self.church.pk, day, day, "UTC")
+        queryset = cache.get(key)
+        del queryset[0].__dict__["invitation"]
+        cache.set(key, queryset)
+        Fast.objects.filter(pk=self.fast.pk).update(invitation="EN", name="Uncached")
+        data = self.client.get(url, {**params, "lang": "hy"}).json()[0]
+        self.assertEqual(data["name"], self.fast.name)
+        self.assertEqual(data["invitation"], "EN")
+
+
+class FastInvitationAdminTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.admin = get_user_model().objects.create_superuser(
+            username="admin", email="admin@example.com", password="testpassword"
+        )
+        cls.church = Church.objects.create(name="Invitation Church")
+        cls.source = Fast.objects.create(name="Source", church=cls.church, invitation="EN", invitation_hy="HY")
+
+    def setUp(self):
+        self.client.force_login(self.admin)
+
+    def test_change_page_has_one_input_per_language(self):
+        response = self.client.get(reverse("admin:hub_fast_change", args=[self.source.pk]))
+        self.assertContains(response, 'name="invitation_en"', count=1)
+        self.assertContains(response, 'name="invitation_hy"', count=1)
+        self.assertNotContains(response, 'name="invitation"')
+
+    def submit(self, url, invitation):
+        response = self.client.post(
+            url,
+            {
+                "name": "Source",
+                "church": self.church.pk,
+                "invitation": invitation,
+                "first_day": "2028-03-01",
+                "last_day": "2028-03-02",
+            },
+        )
+        self.assertRedirects(response, reverse("admin:hub_fast_changelist"), fetch_redirect_response=False)
+        return Fast.objects.exclude(pk=self.source.pk).get()
+
+    def test_create_with_dates(self):
+        fast = self.submit(reverse("admin:create-fast-with-dates"), "New")
+        self.assertEqual(fast.invitation, "New")
+
+    def duplicate(self, invitation):
+        url = reverse("admin:duplicate-fast-with-new-dates", args=[self.source.pk])
+        initial = self.client.get(url).context["form"]["invitation"].value()
+        self.assertEqual(initial, "EN")
+        fast = self.submit(url, initial if invitation is None else invitation)
+        self.assertEqual(fast.invitation_hy, "HY")
+        return fast
+
+    def test_duplicate_prefills_english(self):
+        self.assertEqual(self.duplicate(None).invitation, "EN")
+
+    def test_duplicate_preserves_english_edit(self):
+        self.assertEqual(self.duplicate("Edited").invitation, "Edited")
+
+    def test_duplicate_preserves_cleared_english(self):
+        self.assertFalse(self.duplicate("").invitation)

@@ -386,7 +386,8 @@ class FastPublicSerializer(PublicReadOnlySerializer):
     ``days_to_feast``, ``has_passed``, ``next_fast_date``,
     ``total_number_of_days``, ``current_day_number``,
     ``culmination_feast_salutation``, ``culmination_feast_message``,
-    ``culmination_feast_message_attribution``, ``cached_thumbnail_url``,
+    ``culmination_feast_message_attribution``, ``invitation``, ``has_day_zero``,
+    ``cached_thumbnail_url``,
     ``cached_thumbnail_updated``, and the ``church`` nested object
     (``church_id`` is the church reference for public consumers).
     """
