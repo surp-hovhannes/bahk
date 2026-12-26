@@ -592,7 +592,7 @@ def _upcoming_fast_batches(today, users):
 
 
 def _ongoing_fast_batches(today, users):
-    fasts = list(Fast.objects.with_first_fasting_day().filter(days__date=today).distinct())
+    fasts = list(Fast.objects.scheduled_on(today).with_first_fasting_day())
     titles = {}
     devotionals = Devotional.objects.filter(
         day__date=today, day__fast__in=fasts, language_code='en',

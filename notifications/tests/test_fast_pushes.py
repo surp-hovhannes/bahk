@@ -126,6 +126,23 @@ class FastReminderTests(MorningTestCase):
         self.upcoming(0)
         delay.assert_called_once()
 
+    def test_other_church_day_does_not_move_first_fasting_day(self, delay):
+        fast = self.lent((0, 2))
+        fast.days.create(date=self.now.date() + timedelta(days=1), church=TestDataFactory.create_church())
+        user = self.join(fast)
+        self.upcoming(2)
+        delay.assert_not_called()
+        self.upcoming(1)
+        self.assert_groups(delay, {fast: [user]})
+
+    def test_other_church_day_after_start_does_not_trigger_fasting_pushes(self, delay):
+        fast = self.lent((-2, -1))
+        fast.days.create(date=self.now.date(), church=TestDataFactory.create_church())
+        self.join(fast)
+        tasks.send_daily_fast_push_notification_task()
+        tasks.send_ongoing_fast_push_notification_task()
+        delay.assert_not_called()
+
     def test_only_day_zero_has_no_fasting_reminders(self, delay):
         self.join(self.lent((0,)))
         self.upcoming()
