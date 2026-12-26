@@ -948,24 +948,28 @@ class ParticipationMigrationExecutorTests(TransactionTestCase):
     def test_legacy_membership_and_events_upgrade_to_final_schema(self):
         from django.contrib.contenttypes.models import ContentType
         from django.db.migrations.executor import MigrationExecutor
-        from events.models import Event, EventType
+        from events.models import EventType
 
         profile = TestDataFactory.create_profile()
         fast = TestDataFactory.create_fast(church=profile.church)
         end = timezone.localdate() - datetime.timedelta(days=1)
         _days(fast, [end])
+        EventType.get_or_create_default_types()
+        event_type_id = EventType.objects.get(code="user_joined_fast").pk
+        content_type_id = ContentType.objects.get_for_model(fast).pk
         executor = MigrationExecutor(connection)
         final_targets = executor.loader.graph.leaf_nodes()
         try:
-            executor.migrate([("hub", "0070_alter_llmprompt_model")])
-            Profile.fasts.through.objects.create(profile=profile, fast=fast)
-            EventType.get_or_create_default_types()
+            legacy = executor.migrate([("hub", "0070_alter_llmprompt_model")]).apps
+            LegacyProfile = legacy.get_model(Profile._meta.label)
+            LegacyEvent = legacy.get_model("events", "Event")
+            LegacyProfile.fasts.through.objects.create(profile_id=profile.pk, fast_id=fast.pk)
             joined = timezone.now() - datetime.timedelta(days=3)
-            Event.objects.create(
-                user=profile.user,
-                content_type=ContentType.objects.get_for_model(fast),
+            LegacyEvent.objects.create(
+                user_id=profile.user_id,
+                content_type_id=content_type_id,
                 object_id=fast.pk,
-                event_type=EventType.objects.get(code="user_joined_fast"),
+                event_type_id=event_type_id,
                 timestamp=joined,
                 title="Legacy join",
             )
@@ -980,8 +984,9 @@ class ParticipationMigrationExecutorTests(TransactionTestCase):
             self.assertEqual(period.fast_end_date, end)
             before = list(FastParticipation.objects.values())
             executor = MigrationExecutor(connection)
-            executor.migrate([("hub", "0070_fastparticipation")])
-            self.assertEqual(list(FastParticipation.objects.values()), before)
+            state = executor.migrate([("hub", "0070_fastparticipation")])
+            HistoricalParticipation = state.apps.get_model("hub", "FastParticipation")
+            self.assertEqual(list(HistoricalParticipation.objects.values()), before)
             executor = MigrationExecutor(connection)
             executor.migrate(final_targets)
             self.assertEqual(list(FastParticipation.objects.values()), before)

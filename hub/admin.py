@@ -463,7 +463,12 @@ class FastAdmin(admin.ModelAdmin):
     sortable_by = ("get_name", "church_link", "culmination_feast_date", "participant_count")
     autocomplete_fields = ("church",)
     readonly_fields = ("image_preview",)
-    exclude = ("name", "description", "invitation", "culmination_feast")  # Avoid duplicate with translation fields
+    exclude = ("name", "description", "invitation", "invitation_i18n", "culmination_feast")
+
+    def formfield_for_dbfield(self, db_field, request, **kwargs):
+        if db_field.name in {"invitation_en", "invitation_hy"}:
+            kwargs["help_text"] = Fast._meta.get_field("invitation").help_text
+        return super().formfield_for_dbfield(db_field, request, **kwargs)
 
     def get_queryset(self, request):
         queryset = super().get_queryset(request)
