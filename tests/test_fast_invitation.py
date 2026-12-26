@@ -90,6 +90,30 @@ class FastInvitationAdminTests(TestCase):
         self.assertContains(response, 'name="invitation_hy"', count=1)
         self.assertNotContains(response, 'name="invitation"')
 
+    @override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.dummy.DummyCache"}})
+    def assert_api_invitation(self, fast, lang, expected):
+        response = self.client.get(reverse("fast-detail", args=[fast.pk]), {"lang": lang})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["invitation"], expected)
+
+    def change_invitation(self, english):
+        url = reverse("admin:hub_fast_change", args=[self.source.pk])
+        form = self.client.get(url).context["adminform"].form
+        data = {field.name: field.value() or "" for field in form}
+        data.update(image="", invitation_en=english, invitation_hy="")
+        response = self.client.post(url, data)
+        self.assertRedirects(response, reverse("admin:hub_fast_changelist"), fetch_redirect_response=False)
+
+    def test_change_blank_invitations_return_null(self):
+        self.change_invitation("")
+        for lang in ("en", "hy"):
+            with self.subTest(lang=lang):
+                self.assert_api_invitation(self.source, lang, None)
+
+    def test_change_blank_armenian_falls_back_to_english(self):
+        self.change_invitation("Edited")
+        self.assert_api_invitation(self.source, "hy", "Edited")
+
     def submit(self, url, invitation):
         response = self.client.post(
             url,
@@ -124,3 +148,11 @@ class FastInvitationAdminTests(TestCase):
 
     def test_duplicate_preserves_cleared_english(self):
         self.assertFalse(self.duplicate("").invitation)
+
+    def test_cleared_duplicate_without_armenian_returns_null(self):
+        self.source.invitation_hy = None
+        self.source.save()
+        fast = self.submit(reverse("admin:duplicate-fast-with-new-dates", args=[self.source.pk]), "")
+        for lang in ("en", "hy"):
+            with self.subTest(lang=lang):
+                self.assert_api_invitation(fast, lang, None)
