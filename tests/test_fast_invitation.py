@@ -86,6 +86,12 @@ class FastInvitationAdminTests(TestCase):
 
     def test_change_page_has_one_input_per_language(self):
         response = self.client.get(reverse("admin:hub_fast_change", args=[self.source.pk]))
+        fields = response.context["adminform"].form.fields
+        invitations = {name for name in fields if name.startswith("invitation")}
+        self.assertEqual(invitations, {"invitation_en", "invitation_hy"})
+        for name in invitations:
+            self.assertFalse(fields[name].disabled)
+            self.assertEqual(fields[name].help_text, Fast._meta.get_field("invitation").help_text)
         self.assertContains(response, 'name="invitation_en"', count=1)
         self.assertContains(response, 'name="invitation_hy"', count=1)
         self.assertNotContains(response, 'name="invitation"')
