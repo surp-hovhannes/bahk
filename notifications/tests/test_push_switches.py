@@ -61,6 +61,32 @@ class PushSwitchTests(APITestCase):
         tasks.send_fast_nonjoin_nudge_task()
         self.publish.assert_called_once()
 
+    def test_inactive_waits_until_first_fasting_day(self):
+        self.fast.has_day_zero = True
+        self.fast.save(update_fields=['has_day_zero'])
+        self.member.fasts.add(self.fast)
+        self.switches('encouragement', True)
+        self.clock.return_value -= timedelta(days=1)
+        tasks.send_inactive_fast_member_nudge_task()
+        self.publish.assert_not_called()
+        self.clock.return_value += timedelta(days=1)
+        tasks.send_inactive_fast_member_nudge_task()
+        self.publish.assert_called_once()
+
+    def test_join_counts_from_first_fasting_date_after_gap(self):
+        self.fast.has_day_zero = True
+        self.fast.save(update_fields=['has_day_zero'])
+        self.clock.return_value -= timedelta(hours=1)
+        self.fast.days.create(date=timezone.now().date() - timedelta(days=3), church=self.fast.church)
+        self.other.fasts.add(self.fast)
+        self.switches('encouragement', True)
+        self.clock.return_value -= timedelta(days=1)
+        tasks.send_fast_nonjoin_nudge_task()
+        self.publish.assert_not_called()
+        self.clock.return_value += timedelta(days=1)
+        tasks.send_fast_nonjoin_nudge_task()
+        self.publish.assert_called_once()
+
     def test_inactive(self):
         self.member.fasts.add(self.fast)
         self.check_nudge(tasks.send_inactive_fast_member_nudge_task)
