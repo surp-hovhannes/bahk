@@ -280,7 +280,7 @@
      "type": "chapter_override",
      "chapter": 151,
      "superscription": "Հաշուից դուրս այս սաղմոսը Դաւթի ինքնագիրն է, երբ նա մարտչելու ելաւ Գողիադի դէմ՝ Սաւուղի առջեւ",
-     "note": "Ps 151 ('Հաշուից դուրս այս սաղմոսը…', outside the number), printed after Ps 150 and numbered from 1 under it. Title and 151:1 split out of our 150:6; 151:7 is our old 150:7; keep_first dropped 151:2-6. Our title reads 'մարտչելու' where shavigh.am has 'մարտնչելու'; kept as scraped.",
+     "note": "Ps 151 ('Հաշուից դուրս այս սաղմոսը…', outside the number), printed after Ps 150 and numbered from 1 under it. Title and 151:1 split out of our 150:6; 151:7 is our old 150:7; keep_first dropped 151:2-6. Our title differs from shavigh.am's in spelling and punctuation ('մարտչելու … դէմ՝' vs 'մարտնչելու … դէմ,'); kept as scraped.",
      "sources": {
       "0 (superscription), 1, 7": "sacredtradition.am (original scrape; were in 150:6-7)",
       "2-6": "https://shavigh.am/2019/11/05/%d5%a3%d5%ac%d5%b8%d6%82%d5%ad-147-2/ (Ps 151:2-6, printed under Ps 150)"

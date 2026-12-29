@@ -97,8 +97,8 @@ printing:
 «որ»); only 7 of Ps 9:1-21 match ours exactly. The restored verses are copied
 verbatim from shavigh.am, so they follow its printing, not sacredtradition.am's.
 Each entry in `errata.json` lists its sources and the verses that need review.
-Ps 151's title reads «մարտչելու» in our copy and «մարտնչելու» on shavigh.am; it is
-kept as scraped.
+Ps 151's title also differs in spelling and punctuation («մարտչելու … դէմ՝» in our
+copy, «մարտնչելու … դէմ,» on shavigh.am); it is kept as scraped.
 
 ## Deferred — defects in chapters NO lectionary reading references
 

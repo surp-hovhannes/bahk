@@ -201,11 +201,15 @@ class PsalmsCorpusTests(SimpleTestCase):
         self.assertEqual(self.book["num_chapters"], 151)
         self.assertEqual(self.book["num_verses"], sum(len(v) for v in chapters.values()))
 
-    def test_overrides_reproduce_the_book_and_guard_the_chapters(self):
-        # The errata entries are what the scraper applies, so the book must equal them,
-        # and the repaired chapters must no longer fall back to keep_first.
-        entries = self.errata["resolutions"]["2824"]["entries"]
-        overridden = {e["chapter"] for e in entries if e["type"] == "chapter_override"}
+    def test_overrides_reproduce_the_book_and_leave_no_deferral(self):
+        # The overrides are what the scraper applies to these chapters, so the book must
+        # equal them. An overridden chapter skips the duplicate check, so a keep_first
+        # deferral for it would be dead; errata.json must not list one.
+        entries = [
+            e for e in self.errata["resolutions"]["2824"]["entries"]
+            if e["type"] == "chapter_override"
+        ]
+        overridden = {e["chapter"] for e in entries}
         self.assertEqual(overridden, {9, 113, 150, 151})
         for e in entries:
             with self.subTest(chapter=e["chapter"]):
@@ -237,14 +241,14 @@ class ScraperChapterOverrideTests(SimpleTestCase):
 
     def test_override_sets_superscription_and_can_add_an_unheaded_chapter(self):
         parsed = self.parse([
-            {"type": "chapter_override", "chapter": 1, "superscription": "Title one",
+            {"type": "chapter_override", "chapter": 1, "superscription": "Override title",
              "verses": {"1": "one", "2": "two"}},
             {"type": "chapter_override", "chapter": 2, "superscription": "Title two",
              "verses": {"1": "restarted", "2": "again"}},
         ])
         self.assertEqual(parsed["errors"], [])
         self.assertEqual(parsed["chapters"], {1: {1: "one", 2: "two"}, 2: {1: "restarted", 2: "again"}})
-        self.assertEqual(parsed["superscriptions"], {1: "Title one", 2: "Title two"})
+        self.assertEqual(parsed["superscriptions"], {1: "Override title", 2: "Title two"})
 
     def test_override_without_superscription_drops_the_title(self):
         parsed = self.parse([
