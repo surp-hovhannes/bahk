@@ -165,7 +165,7 @@
   "usfm": "PSA",
   "english": "Psalms",
   "name_hy": "Սաղմոսներ",
-  "note": "150 chapters (no Ps 151); 76 superscriptions"
+  "note": "151 chapters (Ps 151 = chapter 151, its title stored as the superscription); 77 superscriptions. Septuagint numbering throughout: chapters follow the LXX psalter, and where it joins two Hebrew psalms the verses continue the count instead of restarting at 1 (Ps 9:22-39 = Heb 10:1-18; Ps 113:9-26 = Heb 115:1-18), so each (chapter, verse) is one verse. Ps 9:23-39, 113:10-16 and 151:2-6 come from shavigh.am, not sacredtradition.am (errata.json resolutions.2824, needs review)."
  },
  {
   "idArt": 2825,
