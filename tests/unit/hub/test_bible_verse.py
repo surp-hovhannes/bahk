@@ -11,9 +11,10 @@ from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 
 from hub.models import BibleVerse
 
@@ -154,3 +155,99 @@ class LoadBibleHyCommandTests(TestCase):
             )
             with self.assertRaises(CommandError):
                 call_command("load_bible_hy", dir=tmp, stdout=StringIO(), stderr=StringIO())
+
+
+class PsalmsCorpusTests(SimpleTestCase):
+    """The checked-in Nor Ejmiatsin Psalms (2824.json) and its errata stay consistent.
+
+    The edition follows the Septuagint psalter. Where a chapter joins two Hebrew psalms,
+    the corpus continues the count (Ps 9:22-39 = Heb 10, Ps 113:9-26 = Heb 115), and
+    Ps 151 is chapter 151. See hub/data/bible_hy/ERRATA.md.
+    """
+
+    ROOT = Path(settings.BASE_DIR) / "hub" / "data" / "bible_hy"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.book = json.loads((cls.ROOT / "books" / "2824.json").read_text(encoding="utf-8"))
+        cls.errata = json.loads((cls.ROOT / "errata.json").read_text(encoding="utf-8"))
+
+    def verse_numbers(self, chapter):
+        return [int(v) for v in self.book["chapters"][str(chapter)]]
+
+    def test_restarted_chapters_continue_the_count(self):
+        self.assertEqual(self.verse_numbers(9), list(range(1, 40)))
+        self.assertEqual(self.verse_numbers(113), list(range(1, 27)))
+        self.assertEqual(self.verse_numbers(150), list(range(1, 7)))
+
+    def test_psalm_151_is_its_own_chapter_with_a_title(self):
+        self.assertEqual(self.verse_numbers(151), list(range(1, 8)))
+        self.assertTrue(self.book["superscriptions"]["151"].startswith("Հաշուից դուրս"))
+        self.assertEqual(self.book["superscriptions"]["150"], "Ալէլուիա")
+
+    def test_no_verse_marker_runs_into_the_text(self):
+        # Arabic digits appear only as verse/chapter numbers in this source, so a
+        # digit inside a verse or title is a run-in marker (e.g. "… 1 Ինչո՞ւ").
+        for chapter, verses in self.book["chapters"].items():
+            for verse, text in verses.items():
+                self.assertNotRegex(text, r"\d", f"Ps {chapter}:{verse}")
+        for chapter, text in self.book["superscriptions"].items():
+            self.assertNotRegex(text, r"\d", f"Ps {chapter} title")
+
+    def test_counts_match_the_chapters(self):
+        chapters = self.book["chapters"]
+        self.assertEqual(self.book["num_chapters"], len(chapters))
+        self.assertEqual(self.book["num_chapters"], 151)
+        self.assertEqual(self.book["num_verses"], sum(len(v) for v in chapters.values()))
+
+    def test_overrides_reproduce_the_book_and_guard_the_chapters(self):
+        # The errata entries are what the scraper applies, so the book must equal them,
+        # and the repaired chapters must no longer fall back to keep_first.
+        entries = self.errata["resolutions"]["2824"]["entries"]
+        overridden = {e["chapter"] for e in entries if e["type"] == "chapter_override"}
+        self.assertEqual(overridden, {9, 113, 150, 151})
+        for e in entries:
+            with self.subTest(chapter=e["chapter"]):
+                self.assertEqual(self.book["chapters"][str(e["chapter"])], e["verses"])
+                self.assertEqual(
+                    self.book["superscriptions"].get(str(e["chapter"])),
+                    e.get("superscription"),
+                )
+                self.assertLessEqual(set(e["needs_review"]), set(e["verses"]))
+        deferred = set(self.errata["deferred"]["2824"]["chapters"])
+        self.assertFalse(deferred & overridden)
+
+
+class ScraperChapterOverrideTests(SimpleTestCase):
+    """``scrape_bible_hy.parse_book`` applies chapter_override superscriptions."""
+
+    HTML = (
+        "<center><b>BOOK</b></center>"
+        "<center><b>1 Title one:</b></center>1 one 2 two 1 restarted 2 again"
+    )
+
+    def parse(self, entries, deferred=None):
+        from scripts.scrape_bible_hy import parse_book
+
+        return parse_book(self.HTML, resolution={"entries": entries}, deferred=deferred)
+
+    def test_collision_without_resolution_is_a_hard_error(self):
+        self.assertTrue(self.parse([])["errors"])
+
+    def test_override_sets_superscription_and_can_add_an_unheaded_chapter(self):
+        parsed = self.parse([
+            {"type": "chapter_override", "chapter": 1, "superscription": "Title one",
+             "verses": {"1": "one", "2": "two"}},
+            {"type": "chapter_override", "chapter": 2, "superscription": "Title two",
+             "verses": {"1": "restarted", "2": "again"}},
+        ])
+        self.assertEqual(parsed["errors"], [])
+        self.assertEqual(parsed["chapters"], {1: {1: "one", 2: "two"}, 2: {1: "restarted", 2: "again"}})
+        self.assertEqual(parsed["superscriptions"], {1: "Title one", 2: "Title two"})
+
+    def test_override_without_superscription_drops_the_title(self):
+        parsed = self.parse([
+            {"type": "chapter_override", "chapter": 1, "verses": {"1": "one"}},
+        ])
+        self.assertNotIn(1, parsed["superscriptions"])

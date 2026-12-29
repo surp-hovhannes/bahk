@@ -1,10 +1,10 @@
 {
- "_description": "Corrections applied by scripts/scrape_bible_hy.py to the raw sacredtradition.am library text. 'resolutions' fix verse-labeling/chapter-heading defects that affect verses the lectionary actually serves; each was validated against the corresponding daily-readings-page block (see ERRATA.md). 'deferred' acknowledges known defects in chapters NO lectionary reading references — they get a safe keep_first fallback so the scrape still succeeds, and are documented for later repair. Any duplicate verse number NOT covered by a resolution or deferred entry is a HARD ERROR (the scraper refuses to emit that book) so nothing is ever silently overwritten.",
+ "_description": "Corrections applied by scripts/scrape_bible_hy.py to the raw sacredtradition.am library text. 'resolutions' fix verse-labeling/chapter-heading defects that affect verses the lectionary actually serves; each was validated against the corresponding daily-readings-page block (see ERRATA.md). 'deferred' acknowledges known defects in chapters NO lectionary reading references — they get a safe keep_first fallback so the scrape still succeeds, and are documented for later repair. Any duplicate verse number NOT covered by a resolution or deferred entry is a HARD ERROR (the scraper refuses to emit that book) so nothing is ever silently overwritten. Exception: the Psalms resolution (2824) repairs chapters not yet served, ahead of serving the psalms of a service, and fills verses the scrape lost from another printing of the same translation (shavigh.am); those verses are listed per entry under 'needs_review'.",
  "_resolution_types": {
   "chapter_relabel": "A chapter heading whose number was malformed. Match the heading by superscription-text prefix and override its chapter number. Applied before verse_relabel.",
   "verse_relabel": "A verse token with the wrong number. Identify the Nth (1-based 'occurrence') token equal to 'wrong' within 'chapter' and renumber it to 'to'.",
   "collision_policy": "For a chapter whose numbering legitimately restarts (LXX reorder/merge), resolve duplicates by keeping the 'keep_first' (or 'keep_last') occurrence.",
-  "chapter_override": "Replace a chapter's verses entirely with hand-verified text (verses map {\"1\":\"...\"}). For chapters whose source markup is too mangled to parse. Sourced from already-scraped raw HTML, not any new network call."
+  "chapter_override": "Replace a chapter's verses entirely with hand-verified text (verses map {\"1\":\"...\"}). For chapters whose source markup is too mangled to parse. Optional 'superscription' sets the chapter's title (otherwise it is dropped, since verse 1 usually holds the heading text); the chapter may be one the source does not head on its own (Ps 151). Sourced from already-scraped raw HTML, not any new network call, unless 'sources' names another printing of the same translation for specific verses; those verses are listed under 'needs_review'."
  },
  "resolutions": {
   "2831": {
@@ -135,6 +135,174 @@
      }
     }
    ]
+  },
+  "2824": {
+   "book": "PSA",
+   "needs_review": true,
+   "_validation": "Ps 9, 113 and 150 restart their verse count mid-chapter in the source (two Hebrew psalms joined in the Septuagint psalter; Ps 151 printed under Ps 150). Each restarted '1' ran into the previous verse and the deferred keep_first fallback dropped the colliding verses. The raw source pages are no longer on disk and sacredtradition.am is not re-fetched, so these chapter_overrides keep every verse of the original scrape (only splitting out the run-in text) and fill the 29 lost verses (Ps 9:23-39, 113:10-16, 151:2-6) from shavigh.am, listed per entry under 'sources' and 'needs_review'. NEEDS REVIEW: restored verses are verbatim from shavigh.am's Bible ('Էջմիածին թարգմանություն'), the same Nor Ejmiatsin translation in a different printing. Its spelling and punctuation differ from sacredtradition.am's (e.g. 'կը մատուցեմ' for 'կմատուցեմ', 'Կ՚' for 'Կ'; only 7 of Ps 9:1-21 match ours exactly), so the restored verses may not match the sacredtradition.am printing letter for letter. Not lectionary-served as of this fix.",
+   "entries": [
+    {
+     "type": "chapter_override",
+     "chapter": 9,
+     "note": "LXX Ps 9 = Heb 9 + Heb 10. The source restarted its count at Heb 10:1, which ran into 9:21; keep_first then dropped Heb 10:2-18. Keyed by Septuagint continuation numbers: 9:22-39 = Heb 10:1-18. 9:1-20 unchanged; 9:21 and 9:22 are our text split at the run-in '1'.",
+     "sources": {
+      "1-22": "sacredtradition.am (original scrape)",
+      "23-39": "https://shavigh.am/2019/09/04/%d5%a3%d5%ac%d5%b8%d6%82%d5%ad-10-19/ (Ps 9Բ:2-18)"
+     },
+     "needs_review": [
+      "23",
+      "24",
+      "25",
+      "26",
+      "27",
+      "28",
+      "29",
+      "30",
+      "31",
+      "32",
+      "33",
+      "34",
+      "35",
+      "36",
+      "37",
+      "38",
+      "39"
+     ],
+     "verses": {
+      "1": "Այսուհետեւ՝ որդու գաղտնիքների մասին, սաղմոս Դաւթի:",
+      "2": "Իմ ամբողջ սրտով գոհութիւն կմատուցեմ քեզ, Տէ՛ր, կպատմեմ բոլոր հրաշագործութիւններդ:",
+      "3": "Կուրախանամ ու կցնծամ քեզնով, սաղմոս կերգեմ քո անուանը, ո՛վ Բարձրեալ:",
+      "4": "Թշնամիներս, ետ դառնալով, կթուլանան ու կկորչեն քո առաջից:",
+      "5": "Դատաստանս եւ իրաւունքս դու տեսար, բազմեցիր աթոռին, ո՛վ Դատաւոր արդար:",
+      "6": "Սաստեցիր հեթանոսներին, եւ ամբարիշտն անհետացաւ. նրանց անունները ջնջեցիր յաւիտեանս յաւիտենից:",
+      "7": "Եւ թշնամու զէնքը իսպառ վերացաւ. դու քաղաքներ աւերեցիր, եւ յիշատակը դրանց կորաւ աղաղակով:",
+      "8": "Բայց Աստուած մնում է յաւիտեան, նա պատրաստեց իր աթոռը դատաստանի համար:",
+      "9": "Ինքն է դատում աշխարհն այս արդարութեամբ եւ իր ժողովրդին՝ ուղղամտութեամբ:",
+      "10": "Տէրը եղաւ տնանկի ապաւէնը եւ նեղութեան ժամանակ օգնականը:",
+      "11": "Քեզ վրայ թող յոյս դնեն բոլոր նրանք, ովքեր գիտեն անունը քո, քանզի դու չես լքի նրանց, ովքեր փնտրում են քեզ, Տէ՛ր:",
+      "12": "Սաղմո՛ս երգեցէք Տիրոջը, որ բնակւում է Սիոնում. հեթանոսների մէջ պատմեցէ՛ք գործերը նրա:",
+      "13": "Տնանկների արեան համար վրէժխնդիր լինելիս Տէրը յիշեց եւ չմոռացաւ աղօթքը նրանց:",
+      "14": "Ողորմի՛ր ինձ, Տէ՛ր, եւ տե՛ս իմ նուաստացումն իմ թշնամիներից:",
+      "15": "Դու բարձրացրիր ինձ մահուան դռներից, որ պատմեմ քո բոլոր օրհներգութիւնները Սիոնի քաղաքի դռներին եւ ցնծամ քո փրկագործութեամբ:",
+      "16": "Հեթանոսներն ընկղմուեցին իրենց գործած ապականութեան մէջ, եւ իրենց լարած թակարդն իրենց իսկ ոտքերն է բռնելու:",
+      "17": "Տէրն իրեն ճանաչեցրեց դատաստան անելով, եւ մեղաւորները կպատժուեն ըստ իրենց ձեռքի գործերի:",
+      "18": "Մեղաւորները կրկին դժոխք կընկնեն, նաեւ բոլոր հեթանոսները, որոնք մոռացան Աստծուն:",
+      "19": "Տէրն ամենեւին չի մոռանայ աղքատին, եւ տնանկների համբերութիւնը երբեք չի սպառուի:",
+      "20": "Ելի՛ր, Տէ՛ր, եւ թող մարդը չզօրանայ, թող հեթանոսները դատուեն քո առջեւ:",
+      "21": "Նրանց վրայ օրէնսդի՛ր կարգիր, Տէ՛ր, եւ թող հեթանոսներն իմանան, որ իրենք մարդիկ են:",
+      "22": "Ինչո՞ւ, Տէ՛ր, հեռու մնացիր, անտարբեր եղար նեղութեան ժամանակ:",
+      "23": "Ամբարշտի յոխորտալուց տոչորւում է աղքատը. թող խափանուեն այն հնարքները, որ խորհեցին նրանք,",
+      "24": "քանզի գովաբանւում է մեղաւորն իր ցանկութիւնների համար, գովաբանւում է եւ նա, ով զրկում է:",
+      "25": "Իսկ մեղաւորն ինչո՞ւ բազում դառնութեամբ զայրացրեց Աստծուն, թէ չի ստանայ հատուցում:",
+      "26": "Չկայ Աստուած նրա աչքերի առջեւ, մշտապէս պիղծ են նրա ճանապարհները: Իրաւունք ասուածը վերացել է նրա մտքից, նա կը տիրի իր բոլոր հակառակորդներին:",
+      "27": "Նա ասում է իր սրտում, թէ չի սասանուի, դարէդար կ՚ապրի առանց փորձանքի:",
+      "28": "Անէծքով, դառնութեամբ ու նենգութեամբ լի է բերանը նրա, իսկ լեզուի տակ ցաւ է ու տառապանք:",
+      "29": "Մեծամեծների հետ դարան է մտնում, որ գաղտնաբար սպանի անմեղին:",
+      "30": "Նրա աչքն աղքատի վրայ է, դարանակալում է թաքստոցում՝ ինչպէս առիւծն իր որջում, դարանակալում է յափշտակելու աղքատին, յափշտակելու աղքատին եւ ճանկելու նրան:",
+      "31": "Նրան կը գցի իր որոգայթը, բայց տիրելով տնանկներին՝ նա կը խոնարհուի ու կ՚ընկնի:",
+      "32": "Նա ասում է իր սրտում, թէ Աստուած մոռացել է, շրջել է երեսն իր՝ բնաւ չտեսնելու համար:",
+      "33": "Ելի՛ր, Տէ՛ր իմ Աստուած, թող բարձրանայ քո ձեռքը, եւ մի՛ մոռացիր տնանկներին:",
+      "34": "Իսկ ամբարիշտն ինչո՞ւ բարկացրեց Աստծուն՝ ասելով իր սրտում, թէ ինքը չի քննուի:",
+      "35": "Տէ՛ր, տեսնում ես դու աղքատին՝ նայելով նրա ցաւին ու սրտմտութեանը՝ նրան քո ձեռքը վերցնելու համար: Քեզ է ապաւինել աղքատը, եւ դու ես որբի օգնականը:",
+      "36": "Թող խորտակուի մեղաւորի ու չարագործի բազուկը, թող փնտռուեն նրա մեղքերն ու այլեւս չգտնուեն:",
+      "37": "Տէրը թագաւոր է յաւիտեանս յաւիտենից. թող կորչեն հեթանոսները նրա երկրից:",
+      "38": "Տնանկների ցանկութիւնը լսեցիր, Տէ՛ր, քո ականջը ուշ դարձրեց նրանց սրտի պատրաստակամութեանը՝",
+      "39": "տեսնելու որբի ու տնանկի դատաստանը, որպէսզի մարդը չշարունակի իր յոխորտանքը երկրի երեսին:"
+     }
+    },
+    {
+     "type": "chapter_override",
+     "chapter": 113,
+     "superscription": "Ալէլուիա",
+     "note": "LXX Ps 113 = Heb 114 + Heb 115. The source restarted its count at Heb 115:1, which ran into 113:8; keep_first then dropped Heb 115:2-8 and kept Heb 115:9-18 as 113:9-18. Keyed by Septuagint continuation numbers: 113:9-26 = Heb 115:1-18. KEYS MOVED: old 113:9-18 (Heb 115:9-18) are now 113:17-26, and 113:9-18 now hold Heb 115:1-10.",
+     "sources": {
+      "1-9": "sacredtradition.am (original scrape)",
+      "10-16": "https://shavigh.am/2019/09/04/1975/ (Ps 113Բ:2-8)",
+      "17-26": "sacredtradition.am (original scrape; were 113:9-18)"
+     },
+     "needs_review": [
+      "10",
+      "11",
+      "12",
+      "13",
+      "14",
+      "15",
+      "16"
+     ],
+     "verses": {
+      "1": "Երբ իսրայէլացիները ելան Եգիպտոսից, Յակոբի տունը՝ օտար ժողովրդի միջից,",
+      "2": "Հրէաստանը եղաւ սրբարանը նրա, եւ Իսրայէլը՝ իշխանութիւնը նրա:",
+      "3": "Ծովը տեսաւ ու փախաւ, եւ Յորդանան գետը ետ դարձաւ:",
+      "4": "Լեռները ցնծացին խոյերի պէս, եւ բլուրները՝ ինչպէս մաքիների գառներ:",
+      "5": "Ի՞նչ եղաւ քեզ, ծո՛վ, ո՞ւմ տեսար ու փախար, կամ դո՛ւ, գե՛տ Յորդանանի, ինչո՞ւ ետ դարձար:",
+      "6": "Լեռնե՛ր, ցնծացիք ինչպէս խոյեր, եւ, բլուրնե՛ր, ինչպէս մաքիների գառներ:",
+      "7": "Երկիրը սասանուեց Տիրոջ դիմաց՝ Յակոբի Աստծոյ դիմաց, նրա դիմաց,",
+      "8": "ով ժայռը դարձրեց ջրի վտակ եւ ապառաժն՝ աղբիւրի ակունք:",
+      "9": "Ոչ թէ մեզ, Տէ՛ր, ոչ թէ մեզ, այլ քո անուա՛նը փառք տուր քո ողորմութեան եւ ճշմարտութեան համար:",
+      "10": "Թող երբեք հեթանոսների մէջ չասեն, թէ՝ «Նրանց Աստուածն ո՞ւր է»:",
+      "11": "Մեր Աստուածը երկնքում է եւ երկրի վրայ. ինչ որ նա ուզեց՝ արեց:",
+      "12": "Հեթանոսների կուռքերը ոսկի եւ արծաթ են, ձեռքի գործն են մարդկանց որդիների:",
+      "13": "Բերան ունեն՝ բայց չեն խօսում, աչքեր ունեն՝ բայց չեն տեսնում:",
+      "14": "Ականջներ ունեն՝ բայց չեն լսում, քիթ ունեն՝ բայց չեն հոտոտում:",
+      "15": "Ձեռքեր ունեն՝ բայց չեն շօշափում, ոտքեր ունեն՝ բայց չեն քայլում, եւ նրանց կոկորդում ձայն չկայ:",
+      "16": "Նրանց նման կը լինեն դրանք ստեղծողները եւ բոլոր նրանք, որ իրենց յոյսը դնում են դրանց վրայ:",
+      "17": "Իսրայէլի տունը յոյսը դրեց Տիրոջ վրայ, որը նրա օգնականն ու ապաւէնն է:",
+      "18": "Ահարոնի տունը յոյսը դրեց Տիրոջ վրայ, որը նրա օգնականն ու ընկերակիցն է:",
+      "19": "Տիրոջից երկիւղ կրողները յոյսը դրեցին Տիրոջ վրայ, որը նրանց օգնականն ու փրկիչն է:",
+      "20": "Յիշեց մեզ Տէրն ու օրհնեց մեզ, Տէրն օրհնեց տունն Իսրայէլի, Տէրն օրհնեց տունն Ահարոնի:",
+      "21": "Տէրն օրհնեց իրենից երկիւղ կրողներին՝ փոքրերին ու մեծերին:",
+      "22": "Տէրը պիտի լիացնի ձեզ՝ ձեզ եւ ձեր որդիներին:",
+      "23": "Օրհնուած էք դուք Տիրոջից, որ երկինքն ու երկիրը ստեղծեց:",
+      "24": "Երկինքների երկինքը Տիրոջն է, բայց երկիրը նա տուեց մարդկանց որդիներին:",
+      "25": "Մեռելները չէ, որ պիտի օրհնեն քեզ, ոչ էլ՝ բոլոր նրանք, ովքեր դժոխք են իջնում,",
+      "26": "այլ ողջերս Տիրոջը պիտի օրհնենք այսուհետեւ մինչեւ յաւիտեան:"
+     }
+    },
+    {
+     "type": "chapter_override",
+     "chapter": 150,
+     "superscription": "Ալէլուիա",
+     "note": "Ps 151's title and 151:1 ran into 150:6, and the source's 151:7 was kept as 150:7. Ps 150 is verses 1-6; Ps 151 is its own chapter (below).",
+     "sources": {
+      "1-6": "sacredtradition.am (original scrape)"
+     },
+     "needs_review": [],
+     "verses": {
+      "1": "Օրհնեցէ՛ք Աստծուն իր սրբարանում, օրհնեցէ՛ք նրան իր զօրութեան երկնային հաստատութեան մէջ:",
+      "2": "Օրհնեցէ՛ք նրան իր զօրութեան մէջ, օրհնեցէ՛ք նրան իր անչափ մեծութեան մէջ:",
+      "3": "Գովաբանեցէ՛ք նրան օրհնութեան ձայնով, գովաբանեցէ՛ք նրան սաղմոսով եւ օրհներգութեամբ:",
+      "4": "Օրհնեցէ՛ք նրան ցնծութեամբ, գովաբանեցէ՛ք նրան ուրախութեամբ:",
+      "5": "Օրհնեցէ՛ք նրան քաղցր խօսքերով, օրհնեցէ՛ք նրան լսելի բառերով, օրհնեցէ՛ք նրան գոհութեան ձայնով:",
+      "6": "Բոլո՛ր հոգիներ, օրհնեցէ՛ք Տիրոջը:"
+     }
+    },
+    {
+     "type": "chapter_override",
+     "chapter": 151,
+     "superscription": "Հաշուից դուրս այս սաղմոսը Դաւթի ինքնագիրն է, երբ նա մարտչելու ելաւ Գողիադի դէմ՝ Սաւուղի առջեւ",
+     "note": "Ps 151 ('Հաշուից դուրս այս սաղմոսը…', outside the number), printed after Ps 150 and numbered from 1 under it. Title and 151:1 split out of our 150:6; 151:7 is our old 150:7; keep_first dropped 151:2-6. Our title reads 'մարտչելու' where shavigh.am has 'մարտնչելու'; kept as scraped.",
+     "sources": {
+      "0 (superscription), 1, 7": "sacredtradition.am (original scrape; were in 150:6-7)",
+      "2-6": "https://shavigh.am/2019/11/05/%d5%a3%d5%ac%d5%b8%d6%82%d5%ad-147-2/ (Ps 151:2-6, printed under Ps 150)"
+     },
+     "needs_review": [
+      "2",
+      "3",
+      "4",
+      "5",
+      "6"
+     ],
+     "verses": {
+      "1": "Փոքրն էի ես իմ եղբայրների մէջ եւ կրտսերն՝ իմ հօր տանը. հօրս ոչխարներն էի արածեցնում:",
+      "2": "Ձեռքերն իմ նուագարան ստեղծեցին, եւ մատներս օրհներգութեան գործիք պատրաստեցին:",
+      "3": "Իսկ արդ, ո՞վ պիտի պատմի այս բանն իմ Տիրոջը. ամէն բանի Տէրն ինքը կը լսի այս ամէնը:",
+      "4": "Նա ուղարկեց իր հրեշտակին, ինձ վերցրեց հօրս ոչխարների հօտից, եւ օծեց ինձ իր իւղի օծումով:",
+      "5": "Գեղեցիկ ու մեծ էին եղբայրներն իմ, բայց Տէրը չհաւանեց նրանց:",
+      "6": "Ես ելայ այլազգու դէմ, եւ նզովեցի կուռքերը նրա:",
+      "7": "Առայ նրա սուրն իրենից, կտրեցի գլուխը նրա եւ վերացրի նախատինքը Իսրայէլի որդիներից:"
+     }
+    }
+   ]
   }
  },
  "deferred": {
@@ -190,14 +358,11 @@
   "2824": {
    "book": "PSA",
    "chapters": [
-    9,
     16,
-    60,
-    113,
-    150
+    60
    ],
    "fallback": "keep_first",
-   "reason": "LXX psalter merges (Ps 9=Heb 9+10, Ps 113=Heb 114+115) restart numbering mid-chapter."
+   "reason": "Verse-number collisions in Ps 16 and 60 (Ps 60 has no verse 8), not yet triaged. Ps 9, 113 and 150 are repaired by resolutions.2824."
   },
   "2829": {
    "book": "SIR",

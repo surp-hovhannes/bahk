@@ -38,6 +38,7 @@ reading occurs (found via the lectionary engine).
 | **Haggai 2** | chapter relabel `→2` + verse relabel 1st `2`→`1` | ✅ `Haggai 2.10` exact match (2026-07-28) |
 | **Song of Songs 7** | chapter relabel `→7` + `chapter_override` (verses 1-13) | ✅ serves from corpus; 13 contiguous verses |
 | **Esther 1** | `chapter_override` (fold LXX bridge into 1:1; restore v6) | ✅ 22 contiguous verses; not served but corrected for fidelity |
+| **Psalms 9, 113, 150, 151** | `chapter_override` (split run-in restarts; restore 29 lost verses; Ps 151 as its own chapter) | ⚠️ needs review: not served yet; 29 verses from shavigh.am (another printing), see below |
 
 ### Song of Songs 7 — dropped chapter marker (`chapter_override`)
 
@@ -55,6 +56,50 @@ corpus (an earlier `daily_source` routing was removed).
 > `2.8-16` + `5.1` + `6.8-11`). That is an engine reference-representation matter,
 > not a corpus-text problem, and is out of scope here.
 
+### Psalms 9, 113, 150 and 151 — restarted counts (`chapter_override`, needs review)
+
+The edition follows the Septuagint psalter. Where it joins two Hebrew psalms in one
+chapter, the source numbered the second part from 1 again, and it printed Ps 151
+under Ps 150 the same way. Each restarted `1` ran into the previous verse's text,
+the later numbers collided with ones already in the chapter, and the deferred
+`keep_first` fallback dropped them:
+
+| Chapter | Was | Now |
+|---------|-----|-----|
+| Ps 9 (= Heb 9 + 10) | 1-21; 9:21 ended with Heb 10:1; Heb 10:2-18 lost | 1-39; 9:22-39 = Heb 10:1-18 |
+| Ps 113 (= Heb 114 + 115) | 1-18; 113:8 ended with Heb 115:1; Heb 115:2-8 lost; 113:9-18 held Heb 115:9-18 | 1-26; 113:9-26 = Heb 115:1-18 |
+| Ps 150 | 1-7; 150:6 ended with Ps 151's title and 151:1; 150:7 held 151:7; 151:2-6 lost | 1-6 |
+| Ps 151 | (no chapter) | title (verse 0) + 1-7 |
+
+**Keying.** The second parts take the Septuagint's own continuation numbers
+(Ps 9:22-39, Ps 113:9-26), not the source's restarted ones, because the store keys
+each verse by `(chapter, verse)` and a restarted count would reuse keys. The
+chapters already follow the Septuagint, and so do the lectionary's citations: it
+cites Heb 115:3 as Ps 113:11. Keys that move: **113:9-18 now hold Heb 115:1-10**
+(they held Heb 115:9-18), Heb 115:9-18 is now 113:17-26, and **150:7 is now 151:7**.
+Ps 9:1-21 and 113:1-8 keep their meaning; 9:21, 113:8 and 150:6 lose only their
+run-in tails.
+
+**Sources.** Every verse of the original scrape is kept as scraped; only the run-in
+text is split out. The raw source pages are gone and sacredtradition.am is not
+re-fetched, so the 29 lost verses are filled from **shavigh.am**'s Bible (headed
+«Էջմիածին թարգմանություն»), the same Nor Ejmiatsin translation in a different
+printing:
+
+| Verses | Source page |
+|--------|-------------|
+| Ps 9:23-39 (Heb 10:2-18) | https://shavigh.am/2019/09/04/%d5%a3%d5%ac%d5%b8%d6%82%d5%ad-10-19/ (9Բ:2-18) |
+| Ps 113:10-16 (Heb 115:2-8) | https://shavigh.am/2019/09/04/1975/ (113Բ:2-8) |
+| Ps 151:2-6 | https://shavigh.am/2019/11/05/%d5%a3%d5%ac%d5%b8%d6%82%d5%ad-147-2/ (printed under Ps 150) |
+
+**Needs review.** The two printings differ in spelling and punctuation, e.g.
+«կը մատուցեմ» for our «կմատուցեմ», «Կ՚» for «Կ», and one word in 9:21 («թէ» for
+«որ»); only 7 of Ps 9:1-21 match ours exactly. The restored verses are copied
+verbatim from shavigh.am, so they follow its printing, not sacredtradition.am's.
+Each entry in `errata.json` lists its sources and the verses that need review.
+Ps 151's title reads «մարտչելու» in our copy and «մարտնչելու» on shavigh.am; it is
+kept as scraped.
+
 ## Deferred — defects in chapters NO lectionary reading references
 
 Left with a `keep_first` fallback (documented, not silently lost) for later
@@ -67,7 +112,7 @@ repair. None affect served readings.
 | 2 Kings 10 | 10 | source typo |
 | 2 Chronicles | 2, 11, 18 | source typos |
 | 2 Maccabees 4 | 4 | source typo |
-| Psalms | 9, 16, 60, 113, 150 | LXX psalter merges (Ps 9=Heb 9+10, 113=Heb 114+115) |
+| Psalms | 16, 60 | verse-number collisions, not yet triaged (Ps 60 has no verse 8) |
 | Sirach | all | dirty source: empty headings drop 13 chapter numbers |
 | Revelation 3 | 3 | source typo |
 

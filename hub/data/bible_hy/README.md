@@ -40,7 +40,10 @@ faithful before trusting the load:
 
 - **Sirach (`SIR`, idArt 2829):** dirty source HTML — empty `<center><b></b></center>`
   chapter headings (dropped chapter numbers). Needs manual reconciliation.
-- **Psalms (`PSA`):** 150 chapters (no Ps 151); 76 superscriptions stored as verse 0.
+- **Psalms (`PSA`):** 151 chapters (Ps 151 is chapter 151); 77 superscriptions stored as
+  verse 0. Septuagint numbering: where a chapter joins two Hebrew psalms, verses continue
+  the count (Ps 9:22-39 = Heb 10, Ps 113:9-26 = Heb 115). 29 verses come from
+  shavigh.am and need review (see `ERRATA.md`).
 - **Tobit (`TOB`):** legitimately non-contiguous verse numbers (not a parse bug).
 
 ## TODO — verify book identity against English (once loaded)
